@@ -38,7 +38,7 @@ on the lines `aab`, `ab`, `foo bar`, `x`: `kriya grep -c` gives **0** for every 
 `repros/2026-11-03-niyama-posix-gaps.cyr`, section `== GNU BRE operators`:
 
 ```sh
-cyrius build docs/development/issues/repros/2026-11-03-niyama-posix-gaps.cyr /tmp/ny && /tmp/ny
+cyrius build docs/development/issues/archive/repros/2026-11-03-niyama-posix-gaps.cyr /tmp/ny && /tmp/ny
 ```
 
 ## Proposed fix

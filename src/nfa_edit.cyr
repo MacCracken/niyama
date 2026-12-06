@@ -38,10 +38,153 @@ var NFA_OP_SPLIT = 6;
 # input value, call, then read the updated value back.
 var _nfa_slot = 0;
 
+# 1.2.1 — the Pike engines' (bre, re2, vim) CHAR and SAVE opcodes, read by the
+# required-literal analysis below. Same parallel-design invariant as JMP /
+# SPLIT; tests/niyama.tcyr asserts them too.
+var _NFA_OP_CHAR = 1;
+var _NFA_OP_SAVE = 7;
+
+# 1.2.1 — required literals. A CHAR that no forward jump passes over is on
+# every path from the program start to MATCH (the last instruction): any path
+# from below it to above it crosses it or takes an edge that jumps it. A run of
+# such CHARs is therefore a byte string every match contains, since a CHAR's
+# only successor is the next instruction. A search whose subject lacks one
+# cannot match, so it can answer -1 before running the Pike VM: the per-thread
+# cost GNU grep avoids on the issue 2026-11-03 fixture (`line.*005` over
+# 300,000 lines). The block an NFA carries: [count] then _NFA_LITS entries of
+# [len][_NFA_LIT_MAX bytes].
+var _NFA_LITS = 4;
+var _NFA_LIT_MAX = 16;
+var _NFA_LIT_BLOCK = 104;      # 8 + _NFA_LITS * (8 + _NFA_LIT_MAX)
+var _nfa_lit_block = 0;        # the compile's block, copied into the NFA
+
+# Lazy init of the shared scratch; retries whatever a refused alloc() left 0.
 fn _nfa_init(): i64 {
-    if (_nfa_slot != 0) { return 0; }
-    _nfa_slot = alloc(8);
+    if (_nfa_slot == 0) { _nfa_slot = alloc(8); }
+    if (_nfa_lit_block == 0) { _nfa_lit_block = alloc(_NFA_LIT_BLOCK); }
     return 0;
+}
+
+# 1.2.1 — 1 when _nfa_init's scratch exists. An engine's lazy init refuses
+# without it (its compile then reports TOO_LARGE): _nfa_slot was dereferenced
+# unchecked.
+fn _nfa_ready(): i64 {
+    if (_nfa_slot == 0) { return 0; }
+    if (_nfa_lit_block == 0) { return 0; }
+    return 1;
+}
+
+# Keep the run of `k` CHARs at `pc` in _nfa_lit_block: its first _NFA_LIT_MAX
+# bytes (a prefix of a required string is required too), replacing the
+# shortest kept run once _NFA_LITS are held.
+fn _nfa_keep_lit(instrs, pc, k): i64 {
+    if (k > _NFA_LIT_MAX) { k = _NFA_LIT_MAX; }
+    var blk = _nfa_lit_block;
+    var cnt = load64(blk);
+    var slot = cnt;
+    if (cnt >= _NFA_LITS) {
+        slot = 0;
+        var i = 1;
+        while (i < cnt) {
+            if (load64(blk + 8 + i * 24) < load64(blk + 8 + slot * 24)) { slot = i; }
+            i = i + 1;
+        }
+        if (load64(blk + 8 + slot * 24) >= k) { return 0; }
+    } else {
+        store64(blk, cnt + 1);
+    }
+    var e = blk + 8 + slot * 24;
+    store64(e, k);
+    var j = 0;
+    while (j < k) {
+        store8(e + 8 + j, (load64(instrs + (pc + j) * 16) >> 8) & 0xFF);
+        j = j + 1;
+    }
+    return 0;
+}
+
+# Fill _nfa_lit_block with the required literal runs of program [0, n). A run
+# at the program's first consuming instruction — past its SAVEs and any leading
+# `^` / `$` / word assertion (opcodes 8..11 in all three engines) — is left out:
+# the first-byte skip already searches for it, or the anchor already ends every
+# other start after one step, so scanning for it first costs more than it saves.
+fn _nfa_find_lits(instrs, n): i64 {
+    store64(_nfa_lit_block, 0);
+    var lead = 0;
+    var scan = 1;
+    while (scan == 1) {
+        scan = 0;
+        if (lead < n) {
+            var lop = load64(instrs + lead * 16) & 0xFF;
+            if (lop == _NFA_OP_SAVE) { scan = 1; }
+            if (lop >= 8) {
+                if (lop <= 11) { scan = 1; }
+            }
+            if (scan == 1) { lead = lead + 1; }
+        }
+    }
+    var reach = 0;        # the furthest forward target of any pc below this one
+    var run_pc = 0;
+    var run_len = 0;
+    var pc = 0;
+    while (pc <= n) {
+        var w0 = 0;
+        var lit = 0;
+        if (pc < n) {
+            w0 = load64(instrs + pc * 16);
+            if ((w0 & 0xFF) == _NFA_OP_CHAR) {
+                if (reach <= pc) { lit = 1; }
+            }
+        }
+        if (lit == 1) {
+            if (run_len == 0) { run_pc = pc; }
+            run_len = run_len + 1;
+        } else {
+            if (run_len > 0) {
+                if (run_pc != lead) { _nfa_keep_lit(instrs, run_pc, run_len); }
+            }
+            run_len = 0;
+        }
+        if (pc < n) {
+            var op = w0 & 0xFF;
+            var t = 0 - 1;
+            if (op == NFA_OP_JMP) { t = (w0 >> 32) & 0xFFFFFFFF; }
+            if (op == NFA_OP_SPLIT) {
+                t = (w0 >> 32) & 0xFFFFFFFF;
+                var t2 = load64(instrs + pc * 16 + 8);
+                if (t2 > t) { t = t2; }
+            }
+            if (t > reach) { reach = t; }
+        }
+        pc = pc + 1;
+    }
+    return 0;
+}
+
+# 1 when every literal in block `blk` occurs in s[from..len), else 0.
+fn _nfa_lits_ok(blk, s, from, len): i64 {
+    var cnt = load64(blk);
+    var i = 0;
+    while (i < cnt) {
+        var e = blk + 8 + i * 24;
+        var k = load64(e);
+        var c0 = load8(e + 8);
+        var last = len - k;
+        var found = 0;
+        var p = from;
+        while (p <= last) {
+            if (load8(s + p) == c0) {
+                if (memeq(s + p + 1, e + 9, k - 1) == 1) {
+                    found = 1;
+                    p = last;
+                }
+            }
+            p = p + 1;
+        }
+        if (found == 0) { return 0; }
+        i = i + 1;
+    }
+    return 1;
 }
 
 # Move instructions [lo, hi) one slot to the right, byte-wise from the top so
@@ -154,6 +297,43 @@ fn _nfa_zero_class(class_base, ci): i64 {
         z = z + 1;
     }
     return 0;
+}
+
+# 1.2.1 — copy a compiled program out of an engine's compile scratch into a
+# right-sized NFA: the `hdr`-byte header, `n_instr` instructions, `n_class`
+# 32-byte class bitmaps, `tail` trailing bytes (the re2 / pcre name table) and
+# the _NFA_LIT_BLOCK required-literal block, with the header's region offsets (`off_i`, `off_c`, `off_t`; `off_t` -1 for
+# none) rewritten. Returns it, or 0 when alloc() refuses. Every compile used to
+# keep a full MAX_INSTRS-sized NFA (about 68 KB) on a heap that never reclaims,
+# failed compiles included; now it keeps what the program uses.
+fn _nfa_publish(scr, hdr, n_instr, n_class, tail, off_i, off_c, off_t): i64 {
+    var ib = n_instr * 16;
+    var cb = n_class * 32;
+    var out = alloc(hdr + ib + cb + tail + _NFA_LIT_BLOCK);
+    if (out == 0) { return 0; }
+    memcpy(out, scr, hdr);
+    memcpy(out + hdr, scr + load64(scr + off_i), ib);
+    memcpy(out + hdr + ib, scr + load64(scr + off_c), cb);
+    store64(out + off_i, hdr);
+    store64(out + off_c, hdr + ib);
+    if (off_t >= 0) {
+        memcpy(out + hdr + ib + cb, scr + load64(scr + off_t), tail);
+        store64(out + off_t, hdr + ib + cb);
+    }
+    # The required-literal block last; _nfa_lit_block holds the one this
+    # compile found (count 0 for pcre, which does not look).
+    memcpy(out + hdr + ib + cb + tail, _nfa_lit_block, _NFA_LIT_BLOCK);
+    return out;
+}
+
+# 1.2.1 — 1 when `pat` at `pos` is a range `-`: a `-` with a byte after it that
+# is not the closing `]`. A `-` first, last or after a range is a literal. The
+# four bracket parsers (bre, re2, pcre, vim) each spelled this test out twice.
+fn _nfa_range_dash(pat, pat_len, pos): i64 {
+    if (pos + 1 >= pat_len) { return 0; }
+    if (load8(pat + pos) != 45) { return 0; }
+    if (load8(pat + pos + 1) == 93) { return 0; }
+    return 1;
 }
 
 # Read one literal byte from `pat` at the position held in `pos_slot`, decoding

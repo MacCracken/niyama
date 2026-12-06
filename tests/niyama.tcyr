@@ -20,6 +20,7 @@ include "src/re2.cyr"
 include "src/pcre.cyr"
 include "src/vim.cyr"
 
+# Run every test group; the exit code is the failure count.
 fn main() {
     alloc_init();
 
@@ -43,6 +44,15 @@ fn main() {
     assert_eq(RE2_OP_SPLIT,  NFA_OP_SPLIT, "re2 SPLIT matches shared");
     assert_eq(PCRE_OP_SPLIT, NFA_OP_SPLIT, "pcre SPLIT matches shared");
     assert_eq(VIM_OP_SPLIT,  NFA_OP_SPLIT, "vim SPLIT matches shared");
+    # 1.2.1 — the required-literal analysis (_nfa_find_lits) reads CHAR and
+    # SAVE in the three Pike engines, and treats every other opcode as falling
+    # through: JMP and SPLIT must stay the only branches.
+    assert_eq(BRE_OP_CHAR,   _NFA_OP_CHAR, "bre CHAR matches shared");
+    assert_eq(RE2_OP_CHAR,   _NFA_OP_CHAR, "re2 CHAR matches shared");
+    assert_eq(VIM_OP_CHAR,   _NFA_OP_CHAR, "vim CHAR matches shared");
+    assert_eq(BRE_OP_SAVE,   _NFA_OP_SAVE, "bre SAVE matches shared");
+    assert_eq(RE2_OP_SAVE,   _NFA_OP_SAVE, "re2 SAVE matches shared");
+    assert_eq(VIM_OP_SAVE,   _NFA_OP_SAVE, "vim SAVE matches shared");
 
     # The shared blob layout assumes 16-byte instructions and 32-byte class
     # bitmaps in every engine. _nfa_shift_right / _nfa_tmpl_save stride by

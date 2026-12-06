@@ -1,10 +1,13 @@
 # niyama fuzz harness
 
+# The scaffold fuzz entry: accepts any input. The engine harnesses live in
+# fuzz/<engine>.fcyr.
 fn fuzz_main(data, len) {
     if (len == 0) { return 0; }
     return 0;
 }
 
+# Run the scaffold once; exit 0.
 fn main() {
     alloc_init();
     fuzz_main("test", 4);

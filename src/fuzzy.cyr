@@ -38,8 +38,9 @@ var FUZZY_MAX_TEXT_LEN = 4096;
 var FUZZY_DEFAULT_K    = 2;
 
 var FUZZY_FLAG_CASE_INSENSITIVE = 1;
-# v0.8.0 — NFD-normalize pattern + input via stdlib str_normalize before
-# the Levenshtein DP runs. Composed vs. decomposed forms (café NFC vs.
+# v0.8.0 — NFD-normalize pattern + input before the Levenshtein DP runs
+# (stdlib str_normalize through 1.2.0; since 1.2.1 _fuzzy_nfd, byte-identical
+# to it and allocation-free). Composed vs. decomposed forms (café NFC vs.
 # NFD) become equivalence-classed at distance 0. ASCII-only inputs
 # trivially round-trip; cost is paid only when the flag is set.
 var FUZZY_FLAG_UNICODE_NFD      = 2;
@@ -77,24 +78,39 @@ var _fuzzy_row_a = 0;
 var _fuzzy_row_b = 0;
 var _fuzzy_last_err = 0;
 var _fuzzy_last_dist = 0;
-# v1.0.9 — scratch for _fuzzy_norm_to_orig (process-lifetime, not per call).
 var _fuzzy_normalized = 0;
 var _fuzzy_cp_slot = 0;
-var _fuzzy_dec_buf = 0;
-var _fuzzy_enc_buf = 0;
+# 1.2.1 — NFD scratch (process-lifetime). str_normalize allocated about 28
+# bytes per subject byte plus 32 per codepoint on every call, on a bump heap
+# that never reclaims, and normalized the WHOLE subject before the length
+# check: a 90 MB subject asked for a 2 GB buffer and crashed. _fuzzy_nfd writes
+# into these and stops once the output passes FUZZY_MAX_TEXT_LEN bytes.
+var _FUZZY_NFD_DEPTH = 8;     # recursion levels; Unicode needs at most 4
+var _fuzzy_nfd_cps = 0;       # decomposed codepoints, FUZZY_MAX_TEXT_LEN + 1 slots
+var _fuzzy_nfd_out = 0;       # the UTF-8 result, FUZZY_MAX_TEXT_LEN + 1 bytes
+var _fuzzy_nfd_step = 0;      # one 3-codepoint step buffer per recursion level
+var _fuzzy_nfd_n = 0;
+var _fuzzy_nfd_bytes = 0;
 # v1.0.9 — prefolded subject. _fuzzy_fold was called once per (pattern row,
 # subject column), i.e. plen * slen times, to recompute a value that depends only
 # on the column. Folding the subject once up front makes it slen.
 var _fuzzy_fold_buf = 0;
+# 1.2.1 — the end-position out slot for _fuzzy_dp_substring. Every
+# niyama_fuzzy_search alloc()'d a fresh 8 bytes for it, unchecked, on a bump
+# heap that never reclaims: a search loop leaked 8 bytes and took the allocator
+# lock per call.
+var _fuzzy_end_slot = 0;
 
 fn _fuzzy_lazy_init(): i64 {
     if (_fuzzy_init == 1) { return 0; }
     _fuzzy_row_a = alloc((FUZZY_MAX_TEXT_LEN + 1) * 8);
     _fuzzy_row_b = alloc((FUZZY_MAX_TEXT_LEN + 1) * 8);
     _fuzzy_cp_slot = alloc(8);
-    _fuzzy_dec_buf = alloc(32 * 8);
-    _fuzzy_enc_buf = alloc(8);
+    _fuzzy_nfd_cps = alloc((FUZZY_MAX_TEXT_LEN + 1) * 8);
+    _fuzzy_nfd_out = alloc(FUZZY_MAX_TEXT_LEN + 1);
+    _fuzzy_nfd_step = alloc(_FUZZY_NFD_DEPTH * 32);
     _fuzzy_fold_buf = alloc(FUZZY_MAX_TEXT_LEN + 1);
+    _fuzzy_end_slot = alloc(8);
     # v1.0.9 — alloc() returns 0 on exhaustion (lib/alloc.cyr). Every pointer
     # above is dereferenced unconditionally by the compiler and matcher, so an
     # unchecked 0 turned heap exhaustion into a write to the NULL page. Bail
@@ -103,9 +119,11 @@ fn _fuzzy_lazy_init(): i64 {
     if (_fuzzy_row_a == 0) { _fuzzy_last_err = FUZZY_E_PATTERN_TOO_LONG; return 0; }
     if (_fuzzy_row_b == 0) { _fuzzy_last_err = FUZZY_E_PATTERN_TOO_LONG; return 0; }
     if (_fuzzy_cp_slot == 0) { _fuzzy_last_err = FUZZY_E_PATTERN_TOO_LONG; return 0; }
-    if (_fuzzy_dec_buf == 0) { _fuzzy_last_err = FUZZY_E_PATTERN_TOO_LONG; return 0; }
-    if (_fuzzy_enc_buf == 0) { _fuzzy_last_err = FUZZY_E_PATTERN_TOO_LONG; return 0; }
+    if (_fuzzy_nfd_cps == 0) { _fuzzy_last_err = FUZZY_E_PATTERN_TOO_LONG; return 0; }
+    if (_fuzzy_nfd_out == 0) { _fuzzy_last_err = FUZZY_E_PATTERN_TOO_LONG; return 0; }
+    if (_fuzzy_nfd_step == 0) { _fuzzy_last_err = FUZZY_E_PATTERN_TOO_LONG; return 0; }
     if (_fuzzy_fold_buf == 0) { _fuzzy_last_err = FUZZY_E_PATTERN_TOO_LONG; return 0; }
+    if (_fuzzy_end_slot == 0) { _fuzzy_last_err = FUZZY_E_PATTERN_TOO_LONG; return 0; }
     _fuzzy_init = 1;
     return 0;
 }
@@ -143,8 +161,17 @@ fn _fuzzy_fold(c, casefold): i64 {
 
 # === Compile entries =================================================
 
+# Compile a fuzzy pattern: up to FUZZY_MAX_PAT_LEN bytes, `max_edits` >= 0,
+# FUZZY_FLAG_* flags. Returns a handle, or 0 with niyama_fuzzy_last_error().
 fn niyama_fuzzy_compile_opts(pat, max_edits, flags): i64 {
     _fuzzy_lazy_init();
+    # 1.2.1 — a refused lazy-init allocation stops here. Compile used to return
+    # a handle anyway, and the first match wrote through the NULL scratch.
+    # PATTERN_TOO_LONG is the code the lazy init has reported since 1.0.9.
+    if (_fuzzy_init != 1) {
+        _fuzzy_last_err = FUZZY_E_PATTERN_TOO_LONG;
+        return 0;
+    }
     if (max_edits < 0) {
         _fuzzy_last_err = FUZZY_E_INVALID_THRESHOLD;
         return 0;
@@ -160,16 +187,23 @@ fn niyama_fuzzy_compile_opts(pat, max_edits, flags): i64 {
     var pat_buf = pat;
     var pat_len = n;
     if ((flags & FUZZY_FLAG_UNICODE_NFD) != 0) {
-        var src_str = str_new(pat, n);
-        var nfd_str = str_normalize(src_str, NFD);
-        pat_buf = str_data(nfd_str);
-        pat_len = str_len(nfd_str);
+        # 1.2.1 — _fuzzy_nfd answers -1 past FUZZY_MAX_TEXT_LEN bytes, which
+        # is past FUZZY_MAX_PAT_LEN too.
+        pat_buf = _fuzzy_nfd_out;
+        pat_len = _fuzzy_nfd(pat, n);
+        if (pat_len < 0) { pat_len = FUZZY_MAX_PAT_LEN + 1; }
         if (pat_len > FUZZY_MAX_PAT_LEN) {
             _fuzzy_last_err = FUZZY_E_NFD_OVERFLOW;
             return 0;
         }
     }
     var h = alloc(FUZZY_HANDLE_SIZE);
+    # 1.2.1 — alloc() returns 0 on exhaustion; the stores below wrote to the
+    # NULL page.
+    if (h == 0) {
+        _fuzzy_last_err = FUZZY_E_PATTERN_TOO_LONG;
+        return 0;
+    }
     store64(h + FUZZY_OFF_PAT_LEN,   pat_len);
     store64(h + FUZZY_OFF_MAX_EDITS, max_edits);
     store64(h + FUZZY_OFF_FLAGS,     flags);
@@ -186,14 +220,17 @@ fn niyama_fuzzy_compile_opts(pat, max_edits, flags): i64 {
     return h;
 }
 
+# niyama_fuzzy_compile_opts with FUZZY_DEFAULT_K edits and no flags.
 fn niyama_fuzzy_compile(pat): i64 {
     return niyama_fuzzy_compile_opts(pat, FUZZY_DEFAULT_K, 0);
 }
 
+# The FUZZY_E_* code from the most recent compile or call.
 fn niyama_fuzzy_last_error(): i64 {
     return _fuzzy_last_err;
 }
 
+# The edit distance the most recent distance / match / search computed.
 fn niyama_fuzzy_last_distance(): i64 {
     return _fuzzy_last_dist;
 }
@@ -388,10 +425,74 @@ fn _fuzzy_dp_prefix(pat, plen, s, slen, casefold): i64 {
 # === Public matchers =================================================
 
 # v0.8.0 — if NFD flag is set on the handle, normalize the input string
-# in place via stdlib str_normalize before the DP runs. Returns input
-# pointer + length packed in globals to keep the call sites simple.
+# before the DP runs (into _fuzzy_nfd_out since 1.2.1). The subject the DP
+# reads, pointer + length, is left in these globals to keep the call sites
+# simple.
 var _fuzzy_norm_buf = 0;
 var _fuzzy_norm_len = 0;
+
+# 1.2.1 — UTF-8 length of `cp`, as _uc_emit_utf8 writes it.
+fn _fuzzy_utf8_len(cp): i64 {
+    if (cp < 128) { return 1; }
+    if (cp < 2048) { return 2; }
+    if (cp < 65536) { return 3; }
+    return 4;
+}
+
+# 1.2.1 — append the full canonical decomposition of `cp`, the leaves
+# stdlib's _uc_decompose_cp_recursive produces, in the same order. With
+# `store` 0 it only counts their UTF-8 bytes into _fuzzy_nfd_bytes. -1 once
+# the output would pass FUZZY_MAX_TEXT_LEN bytes.
+fn _fuzzy_decomp(cp, depth, store): i64 {
+    if (depth >= _FUZZY_NFD_DEPTH) { return 0 - 1; }
+    var sb = _fuzzy_nfd_step + depth * 32;
+    var n = unicode_canonical_decomp(cp, sb, 3);
+    var leaf = 0;
+    if (n == 1) {
+        if (load64(sb) == cp) { leaf = 1; }
+    }
+    if (leaf == 1) {
+        var bl = _fuzzy_utf8_len(cp);
+        if (_fuzzy_nfd_bytes + bl > FUZZY_MAX_TEXT_LEN) { return 0 - 1; }
+        if (store == 1) {
+            store64(_fuzzy_nfd_cps + _fuzzy_nfd_n * 8, cp);
+            _fuzzy_nfd_n = _fuzzy_nfd_n + 1;
+        }
+        _fuzzy_nfd_bytes = _fuzzy_nfd_bytes + bl;
+        return 0;
+    }
+    var i = 0;
+    while (i < n) {
+        if (_fuzzy_decomp(load64(sb + i * 8), depth + 1, store) < 0) { return 0 - 1; }
+        i = i + 1;
+    }
+    return 0;
+}
+
+# 1.2.1 — NFD of `s[0..slen)` into _fuzzy_nfd_out (NUL-terminated); returns
+# its byte length, or -1 when that would pass FUZZY_MAX_TEXT_LEN. The same
+# steps as stdlib str_normalize(_, NFD) — decode (a bad byte is U+FFFD),
+# decompose, canonical reorder, encode — on process-lifetime buffers. The
+# reorder only permutes, so the length is known before it runs.
+fn _fuzzy_nfd(s, slen): i64 {
+    _fuzzy_nfd_n = 0;
+    _fuzzy_nfd_bytes = 0;
+    var i = 0;
+    while (i < slen) {
+        var consumed = _uc_decode_utf8(s, i, slen, _fuzzy_cp_slot);
+        if (_fuzzy_decomp(load64(_fuzzy_cp_slot), 0, 1) < 0) { return 0 - 1; }
+        i = i + consumed;
+    }
+    _uc_canonical_reorder(_fuzzy_nfd_cps, _fuzzy_nfd_n);
+    var o = 0;
+    var k = 0;
+    while (k < _fuzzy_nfd_n) {
+        o = o + _uc_emit_utf8(_fuzzy_nfd_out + o, load64(_fuzzy_nfd_cps + k * 8));
+        k = k + 1;
+    }
+    store8(_fuzzy_nfd_out + o, 0);
+    return o;
+}
 
 # v1.0.9 — translate a byte offset in the NFD-normalized subject back to the
 # caller's original subject. niyama_fuzzy_search used to return the normalized
@@ -401,34 +502,20 @@ var _fuzzy_norm_len = 0;
 # such character). Walks the original a codepoint at a time, accumulating each
 # one's decomposed byte length. Canonical reordering permutes combining marks
 # within a sequence but never moves them across a starter and never changes the
-# total byte count, so boundaries computed this way agree with str_normalize.
+# total byte count, so boundaries computed this way agree with the normalized
+# buffer. 1.2.1 — counts with _fuzzy_decomp instead of the stdlib walk, which
+# alloc()'d 32 bytes per codepoint.
 fn _fuzzy_norm_to_orig(s, slen, norm_off): i64 {
     if (norm_off <= 0) { return 0; }
+    _fuzzy_nfd_bytes = 0;
     var oi = 0;
-    var ni = 0;
-    var done = 0;
-    var result = slen;
     while (oi < slen) {
-        if (done == 0) {
-            if (ni >= norm_off) { result = oi; done = 1; }
-        }
-        if (done == 0) {
-            var consumed = _uc_decode_utf8(s, oi, slen, _fuzzy_cp_slot);
-            if (consumed < 1) { consumed = 1; }
-            var cp = load64(_fuzzy_cp_slot);
-            var n = _uc_decompose_cp_recursive(cp, _fuzzy_dec_buf, 0, 32);
-            var k = 0;
-            while (k < n) {
-                ni = ni + _uc_emit_utf8(_fuzzy_enc_buf, load64(_fuzzy_dec_buf + k * 8));
-                k = k + 1;
-            }
-            oi = oi + consumed;
-        } else {
-            oi = slen;
-        }
+        if (_fuzzy_nfd_bytes >= norm_off) { return oi; }
+        var consumed = _uc_decode_utf8(s, oi, slen, _fuzzy_cp_slot);
+        if (_fuzzy_decomp(load64(_fuzzy_cp_slot), 0, 0) < 0) { return slen; }
+        oi = oi + consumed;
     }
-    if (done == 0) { result = slen; }
-    return result;
+    return slen;
 }
 
 fn _fuzzy_maybe_normalize(s, slen, flags): i64 {
@@ -439,10 +526,9 @@ fn _fuzzy_maybe_normalize(s, slen, flags): i64 {
         return 0;
     }
     # v1.0.9 — ASCII fast path. NFD is provably the identity below U+0080, and
-    # str_normalize allocates three buffers per call (~60x the input) on a bump
-    # heap that never reclaims — so an NFD-flagged handle used in a scan loop over
-    # ASCII lines leaked steadily for no benefit. Scan first; only pay when there
-    # is actually something to decompose.
+    # str_normalize allocated three buffers per call (~60x the input) on a bump
+    # heap that never reclaims. Since 1.2.1 _fuzzy_nfd allocates nothing; the
+    # scan still skips the decomposition walk for ASCII subjects.
     var has_high = 0;
     var i = 0;
     while (i < slen) {
@@ -455,9 +541,17 @@ fn _fuzzy_maybe_normalize(s, slen, flags): i64 {
         _fuzzy_normalized = 0;
         return 0;
     }
-    var nfd = str_normalize(str_new(s, slen), NFD);
-    _fuzzy_norm_buf = str_data(nfd);
-    _fuzzy_norm_len = str_len(nfd);
+    var o = _fuzzy_nfd(s, slen);
+    if (o < 0) {
+        # Past the limit: _fuzzy_text_ok rejects it as TEXT_TOO_LONG, as it
+        # did the full normalized copy.
+        _fuzzy_norm_buf = s;
+        _fuzzy_norm_len = FUZZY_MAX_TEXT_LEN + 1;
+        _fuzzy_normalized = 0;
+        return 0;
+    }
+    _fuzzy_norm_buf = _fuzzy_nfd_out;
+    _fuzzy_norm_len = o;
     _fuzzy_normalized = 1;
     return 0;
 }
@@ -474,6 +568,8 @@ fn _fuzzy_text_ok(): i64 {
     return 1;
 }
 
+# Levenshtein distance between the pattern and all of NUL-terminated `s`, or
+# -1 (FUZZY_E_TEXT_TOO_LONG) when `s` is over FUZZY_MAX_TEXT_LEN.
 fn niyama_fuzzy_distance(h, s): i64 {
     if (h == 0) { return 0 - 1; }
     var plen = load64(h + FUZZY_OFF_PAT_LEN);
@@ -489,6 +585,7 @@ fn niyama_fuzzy_distance(h, s): i64 {
     return d;
 }
 
+# 1 if the whole of `s` is within the handle's max_edits of the pattern.
 fn niyama_fuzzy_match(h, s): i64 {
     if (h == 0) { return 0; }
     var max_edits = load64(h + FUZZY_OFF_MAX_EDITS);
@@ -519,8 +616,7 @@ fn niyama_fuzzy_search(h, s): i64 {
     _fuzzy_maybe_normalize(s, slen, flags);
     var nbuf = _fuzzy_norm_buf;
     var nlen = _fuzzy_norm_len;
-    # Allocate a stack slot for the end-pos out param.
-    var end_pos_buf = alloc(8);
+    var end_pos_buf = _fuzzy_end_slot;
     if (_fuzzy_text_ok() == 0) { return 0 - 1; }
     _fuzzy_last_err = FUZZY_E_OK;
     var d = _fuzzy_dp_substring(h + FUZZY_OFF_PAT, plen, nbuf, nlen, casefold, end_pos_buf);

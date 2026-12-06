@@ -15,18 +15,22 @@ include "src/posix_classes.cyr"
 include "src/unicode_props.cyr"
 include "src/re2.cyr"
 
+# Compile `pat` and match it at the start of the subject; -1 when it does
+# not compile.
 fn t_match(pat, input) {
     var nfa = niyama_re2_compile(pat);
     if (nfa == 0) { return 0 - 1; }
     return niyama_re2_match(nfa, input);
 }
 
+# Compile `pat` and search the subject; -1 when it does not compile.
 fn t_search(pat, input) {
     var nfa = niyama_re2_compile(pat);
     if (nfa == 0) { return 0 - 1; }
     return niyama_re2_search(nfa, input);
 }
 
+# The error code compiling `pat` gives, or 0 when it compiles.
 fn t_err(pat) {
     var nfa = niyama_re2_compile(pat);
     if (nfa != 0) { return 0; }
@@ -42,8 +46,25 @@ fn t_ext(pat, fl, input) {
     return niyama_re2_group_start(nfa, 0) * 1000 + niyama_re2_group_end(nfa, 0);
 }
 
+# Run every test group; the exit code is the failure count.
 fn main() {
     alloc_init();
+
+    # === 1.2.1 — heap exhaustion is an error, not a NULL-page write ====
+    # ALLOC_MAX caps one alloc() (lib/alloc.cyr). This group must run before
+    # anything else touches the engine: the first cap refuses its lazy init.
+    test_group("re2-alloc-exhaustion");
+    var cap_saved = ALLOC_MAX;
+    ALLOC_MAX = 64;
+    assert_eq(niyama_re2_compile("a"), 0, "refused lazy init: no handle");
+    assert_eq(niyama_re2_last_error(), RE2_E_TOO_LARGE, "... and says so");
+    ALLOC_MAX = cap_saved;
+    assert_neq(niyama_re2_compile("a"), 0, "the next compile retries the init");
+    ALLOC_MAX = 128;
+    assert_eq(niyama_re2_compile("a"), 0, "refused handle alloc: no handle");
+    assert_eq(niyama_re2_last_error(), RE2_E_TOO_LARGE, "... and says so");
+    ALLOC_MAX = cap_saved;
+    assert_neq(niyama_re2_compile("a"), 0, "uncapped again");
 
     # === ERE basics ===================================================
     test_group("re2-basics");
@@ -373,7 +394,6 @@ fn main() {
     # \p without { is treated as escaped p — not currently rejected
     # at compile, just a byte-literal. (Same as e.g. `\j`.) Skip.
 
-
     # === v1.0.9 P(-1) regressions =====================================
     test_group("re2-v109-brace-nesting");
     # Nested {n,m}: the compiler used to re-parse the atom per repetition,
@@ -494,6 +514,56 @@ fn main() {
     var ql = niyama_re2_compile_opts("a.*?a", RE2_FLAG_LONGEST);
     assert_eq(niyama_re2_search(ql, qs), 0, "longest a.*?a over 20k a");
     assert_eq(niyama_re2_group_end(ql, 0), 20000, "... longest: to the end");
+
+    # === 1.2.1 — required-literal prefilter ==========================
+    test_group("re2-required-literals");
+    assert_eq(t_search("line.*005", "line 000123 of"), 0 - 1, "required 005 absent");
+    assert_eq(t_search("line.*005", "line 000005 of"), 0, "required 005 present");
+    assert_eq(t_search("a(bc|bd)e", "xabde"), 1, "alternation branches are not required");
+    assert_eq(t_search("a(bc|bd)e", "xabd"), 0 - 1, "the literal after the join is");
+    assert_eq(t_search("a(?:xyz)*b", "ab"), 0, "a starred literal is not required");
+    assert_eq(t_search("x(?i)abc", "zxABC"), 1, "(?i) literals are not prefiltered");
+    assert_eq(t_search("[0-9]+ é€x", "12 é€x"), 0, "multibyte literal");
+    var rl = niyama_re2_compile("a.*005");
+    assert_eq(niyama_re2_search_at(rl, "005 a", 5, 2), 0 - 1, "only s[from..) counts");
+    assert_eq(niyama_re2_search_at(rl, "x a 005", 7, 1), 2, "... found after from");
+    var rlg = niyama_re2_compile_opts("a.*005", RE2_FLAG_LONGEST);
+    assert_eq(niyama_re2_search(rlg, "a 005 005"), 0, "longest mode too");
+    assert_eq(niyama_re2_group_end(rlg, 0), 9, "... to the last 005");
+
+    # === 1.2.1 — hardening ===========================================
+    test_group("re2-hardening");
+    # Counts saturate instead of wrapping: 2^64 + 1 used to compile as {1}.
+    assert_eq(t_err("a{18446744073709551617}"), RE2_E_TOO_LARGE, "huge count refused");
+    assert_eq(t_err("a{0,18446744073709551617}"), RE2_E_TOO_LARGE, "huge max refused");
+    assert_eq(t_err("a{9223372036854775808,}"), RE2_E_TOO_LARGE, "huge open count refused");
+    # Group nesting is capped at 1000 (RE2 / Go); 20,000 overflowed the stack.
+    var deep = alloc(120010);
+    var di = 0;
+    while (di < 30000) {
+        store8(deep + di * 3, 40);
+        store8(deep + di * 3 + 1, 63);
+        store8(deep + di * 3 + 2, 58);
+        di = di + 1;
+    }
+    store8(deep + 90000, 97);
+    di = 0;
+    while (di < 30000) { store8(deep + 90001 + di, 41); di = di + 1; }
+    store8(deep + 120001, 0);
+    assert_eq(niyama_re2_compile(deep), 0, "30,000 nested groups refused, not a crash");
+    assert_eq(niyama_re2_last_error(), RE2_E_TOO_LARGE, "... as TOO_LARGE");
+    var d1000 = deep + 87000;            # the innermost 1,000 opens
+    store8(deep + 91001, 0);             # ... and 1,000 closes
+    assert_neq(niyama_re2_compile(d1000), 0, "1,000 nested groups compile");
+    # A compile keeps a right-sized NFA, not a full-size one (~68 KB each).
+    var hu = alloc_used();
+    var hi = 0;
+    while (hi < 100) { niyama_re2_compile("([a-z]{2})foo"); hi = hi + 1; }
+    assert(alloc_used() - hu < 100 * 2048, "100 compiles keep < 2 KB each");
+    hu = alloc_used();
+    hi = 0;
+    while (hi < 100) { niyama_re2_compile("([a-z"); hi = hi + 1; }
+    assert_eq(alloc_used() - hu, 0, "a failed compile keeps nothing");
 
     return assert_summary();
 }

@@ -13,32 +13,54 @@ include "src/posix_classes.cyr"
 include "src/unicode_props.cyr"
 include "src/vim.cyr"
 
+# Compile `pat` and match it at the start of the subject; -1 when it does
+# not compile.
 fn t_match(pat, s) {
     var nfa = niyama_vim_compile(pat);
     if (nfa == 0) { return 0 - 1; }
     return niyama_vim_match(nfa, s);
 }
 
+# As t_match, in magicness `mode`.
 fn t_match_mode(pat, mode, s) {
     var nfa = niyama_vim_compile_opts(pat, mode);
     if (nfa == 0) { return 0 - 1; }
     return niyama_vim_match(nfa, s);
 }
 
+# Compile `pat` and search the subject; -1 when it does not compile.
 fn t_search(pat, s) {
     var nfa = niyama_vim_compile(pat);
     if (nfa == 0) { return 0 - 1; }
     return niyama_vim_search(nfa, s);
 }
 
+# The error code compiling `pat` gives, or 0 when it compiles.
 fn t_err(pat) {
     var nfa = niyama_vim_compile(pat);
     if (nfa != 0) { return 0; }
     return niyama_vim_last_error();
 }
 
+# Run every test group; the exit code is the failure count.
 fn main() {
     alloc_init();
+
+    # === 1.2.1 — heap exhaustion is an error, not a NULL-page write ====
+    # ALLOC_MAX caps one alloc() (lib/alloc.cyr). This group must run before
+    # anything else touches the engine: the first cap refuses its lazy init.
+    test_group("vim-alloc-exhaustion");
+    var cap_saved = ALLOC_MAX;
+    ALLOC_MAX = 64;
+    assert_eq(niyama_vim_compile("a"), 0, "refused lazy init: no handle");
+    assert_eq(niyama_vim_last_error(), VIM_E_TOO_LARGE, "... and says so");
+    ALLOC_MAX = cap_saved;
+    assert_neq(niyama_vim_compile("a"), 0, "the next compile retries the init");
+    ALLOC_MAX = 128;
+    assert_eq(niyama_vim_compile("a"), 0, "refused handle alloc: no handle");
+    assert_eq(niyama_vim_last_error(), VIM_E_TOO_LARGE, "... and says so");
+    ALLOC_MAX = cap_saved;
+    assert_neq(niyama_vim_compile("a"), 0, "uncapped again");
 
     # === Magic mode (default) ========================================
     test_group("vim-magic");
@@ -241,7 +263,6 @@ fn main() {
     assert_neq(niyama_vim_compile("\\(a\\)\\(b\\)\\(c\\)\\(d\\)\\(e\\)\\(f\\)\\(g\\)\\(h\\)\\(i\\)"),
       0, "9 groups compile (max valid)");
 
-
     # === v1.0.9 P(-1) regressions =====================================
     test_group("vim-v109-word-boundaries");
     # `\<` and `\>` both compiled to the symmetric \b test, so each fired at
@@ -266,6 +287,99 @@ fn main() {
     assert_eq(niyama_vim_search_at(v109_n, "abc", 3, 0 - 1), 0 - 1, "negative from rejected");
     assert_eq(niyama_vim_search_at(v109_n, "abc", 0 - 1, 0), 0 - 1, "negative len rejected");
     assert_eq(niyama_vim_search_at(v109_n, "abc", 3, 0),     1,     "valid from still works");
+
+    # === 1.2.1 — single-pass search ===================================
+    test_group("vim-single-pass-search");
+    var sp = niyama_vim_compile("ab");
+    assert_eq(niyama_vim_search_at(sp, "xxabxab", 7, 3), 5, "search_at past the first hit");
+    assert_eq(niyama_vim_search_at(sp, "xxabxab", 7, 7), 0 - 1, "search_at at the end");
+    assert_eq(niyama_vim_search_at(sp, "xxabxab", 7, 8), 0 - 1, "search_at past the end");
+    assert_eq(niyama_vim_search_at(sp, "xxabxab", 4, 3), 0 - 1, "len bounds the search");
+    assert_eq(t_search("^b", "ab\nb"), 3, "^ after a newline");
+    assert_eq(t_search("\\<b", "ab b"), 3, "\\< sees the byte before a seed");
+    assert_eq(t_search("é", "aé"), 1, "UTF-8 literal search");
+    # Leftmost-first: the earlier attempt wins, then the first alternative.
+    var lf = niyama_vim_compile("a\\|ab");
+    assert_eq(niyama_vim_search(lf, "xab"), 1, "leftmost start");
+    assert_eq(niyama_vim_group_end(lf, 0), 2, "... first alternative, not the longest");
+    # Captures come from the winning attempt.
+    var cg = niyama_vim_compile("\\(a\\)\\(b\\)");
+    assert_eq(niyama_vim_search(cg, "xaxab"), 3, "groups: attempt offset");
+    assert_eq(niyama_vim_group_start(cg, 1), 3, "... group 1 start");
+    assert_eq(niyama_vim_group_end(cg, 2), 5, "... group 2 end");
+    # \zs moves group 0's start, not the search result: search returns the
+    # offset of the attempt, as the per-offset loop did.
+    var zs = niyama_vim_compile("foo\\zsbar");
+    assert_eq(niyama_vim_search(zs, "xfoobar"), 1, "\\zs: search returns the attempt");
+    assert_eq(niyama_vim_group_start(zs, 0), 4, "... group 0 starts at \\zs");
+    assert_eq(niyama_vim_group_end(zs, 0), 7, "... and ends at the match end");
+    assert_eq(t_search("\\zsfoo", "xxfoo"), 2, "leading \\zs keeps the first-byte skip right");
+    var ze = niyama_vim_compile("foo\\zebar");
+    assert_eq(niyama_vim_search(ze, "xfoobar"), 1, "\\ze search");
+    assert_eq(niyama_vim_group_end(ze, 0), 4, "... group 0 ends at \\ze");
+    # A match no longer starts inside a UTF-8 sequence. From offset 1 of the
+    # three-byte euro sign each continuation byte decodes as U+FFFD and steps
+    # one byte, so 1.2.0's per-offset loop matched `..$` there.
+    assert_eq(t_search("..$", "€"), 0 - 1, "no match inside a codepoint");
+    assert_eq(t_search("..$", "a€"), 0, "... a whole-codepoint match still found");
+    var bad = alloc(3);
+    store8(bad, 97);
+    store8(bad + 1, 169);
+    store8(bad + 2, 0);
+    assert_eq(t_search(".$", bad), 1, "an invalid byte is its own step");
+    # 20,000 'a': 1.2.0 restarted the run at every offset; one pass is
+    # milliseconds. A quadratic regression shows up as a hang.
+    var qs = alloc(20001);
+    var qi = 0;
+    while (qi < 20000) { store8(qs + qi, 97); qi = qi + 1; }
+    store8(qs + 20000, 0);
+    assert_eq(t_search("a.*b", qs), 0 - 1, "a.*b over 20k a, one pass");
+    var qg = niyama_vim_compile("a.*a");
+    assert_eq(niyama_vim_search(qg, qs), 0, "a.*a over 20k a");
+    assert_eq(niyama_vim_group_end(qg, 0), 20000, "... greedy, to the end");
+    var ql = niyama_vim_compile("a.\\{-\\}a");
+    assert_eq(niyama_vim_search(ql, qs), 0, "a.\\{-\\}a over 20k a");
+    assert_eq(niyama_vim_group_end(ql, 0), 2, "... lazy, 2 bytes");
+
+    # === 1.2.1 — compile error reporting ==============================
+    test_group("vim-compile-errors");
+    # A top-level \| that meets a full program returned 0 but left
+    # last_error at the previous compile's code.
+    assert_neq(niyama_vim_compile("a"), 0, "a compiles (last_error OK)");
+    var big = alloc(4100);
+    var bi = 0;
+    while (bi < 4095) { store8(big + bi, 97); bi = bi + 1; }
+    store8(big + 4095, 92);
+    store8(big + 4096, 124);
+    store8(big + 4097, 98);
+    store8(big + 4098, 0);
+    assert_eq(niyama_vim_compile(big), 0, "4095 a then \\| is too large");
+    assert_eq(niyama_vim_last_error(), VIM_E_TOO_LARGE, "... and says so");
+
+    # === 1.2.1 — required-literal prefilter ==========================
+    test_group("vim-required-literals");
+    assert_eq(t_search("line.*005", "line 000123 of"), 0 - 1, "required 005 absent");
+    assert_eq(t_search("line.*005", "line 000005 of"), 0, "required 005 present");
+    assert_eq(t_search("a\\(bc\\|bd\\)e", "xabde"), 1, "alternation branches are not required");
+    assert_eq(t_search("a\\(bc\\|bd\\)e", "xabd"), 0 - 1, "the literal after the join is");
+    assert_eq(t_search("foo\\zsbar", "xfoobar"), 1, "\\zs: bar is required, search returns the attempt");
+    assert_eq(t_search("foo\\zsbar", "xfoobaz"), 0 - 1, "... and absent");
+    var rl = niyama_vim_compile("a.*005");
+    assert_eq(niyama_vim_search_at(rl, "005 a", 5, 2), 0 - 1, "only s[from..) counts");
+    assert_eq(niyama_vim_search_at(rl, "x a 005", 7, 1), 2, "... found after from");
+
+    # === 1.2.1 — hardening ===========================================
+    test_group("vim-hardening");
+    assert_eq(t_err("a\\{18446744073709551617\\}"), VIM_E_TOO_LARGE, "huge count refused");
+    assert_eq(t_err("a\\{0,18446744073709551617\\}"), VIM_E_TOO_LARGE, "huge max refused");
+    var hu = alloc_used();
+    var hi = 0;
+    while (hi < 100) { niyama_vim_compile("[a-z]\\{2\\}foo"); hi = hi + 1; }
+    assert(alloc_used() - hu < 100 * 2048, "100 compiles keep < 2 KB each");
+    hu = alloc_used();
+    hi = 0;
+    while (hi < 100) { niyama_vim_compile("[a-z"); hi = hi + 1; }
+    assert_eq(alloc_used() - hu, 0, "a failed compile keeps nothing");
 
     return assert_summary();
 }

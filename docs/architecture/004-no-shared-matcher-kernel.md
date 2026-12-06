@@ -87,6 +87,13 @@ These all stay duplicated through v1.0 by design.
 
 - POSIX bracket classes → `src/posix_classes.cyr` (v0.7.0).
 - `\p{NAME}` parser → `src/unicode_props.cyr` (v0.8.0).
+- Program-editing helpers → `src/nfa_edit.cyr` (v1.0.10): relocation,
+  templates, literal decoding. 1.2.1 added `_nfa_range_dash` (the bracket
+  parsers' range test), `_nfa_publish` (the right-sized copy of a compiled
+  program) and the required-literal analysis (`_nfa_find_lits`,
+  `_nfa_lits_ok`). The literal analysis reads a finished program and the
+  check runs before any thread is seeded; neither touches matcher control
+  flow.
 
 Pattern: utility modules that supply *data tables* and *parsers*
 are fine to share. Modules that own *matcher control flow* are
@@ -104,3 +111,6 @@ not.
 - ADR 0009 — reaffirmed "no shared kernel" in the context of
   potential post-fold backref support for vim.
 - v1.0 freeze — locks the per-engine architecture.
+- 1.2.1 — compile-side and pre-match helpers moved into `nfa_edit.cyr`
+  (above); the three Pike matchers each fold their consuming opcodes into
+  one copy-and-add site, but each still owns its loop.

@@ -3,6 +3,7 @@
 
 include "lib/syscalls.cyr"
 
+# [build].test entry: nothing to run here; the suites are tests/*.tcyr.
 fn main(): i64 {
     return 0;
 }

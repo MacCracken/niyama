@@ -16,8 +16,10 @@ include "lib/vec.cyr"
 include "lib/fnptr.cyr"
 include "lib/bench.cyr"
 
+# Bench row `niyama_noop`.
 fn bench_noop() { return 0; }
 
+# Build the fixtures, run every bench row and print the report.
 fn main() {
     alloc_init();
 

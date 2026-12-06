@@ -42,11 +42,17 @@ checks.
 
 ## Where it lives
 
-`_bre_pike_exec` (src/bre.cyr) and `_re2_pike_exec` (src/re2.cyr). vim still
-runs an anchored pass per offset (roadmap § Maintenance) and does not depend
-on this. pcre and bre's backreference matcher backtrack per start offset and
-do not depend on it either.
+`_bre_pike_exec` (src/bre.cyr), `_re2_pike_exec` (src/re2.cyr) and, since
+1.2.1, `_vim_pike_exec` (src/vim.cyr). pcre and bre's backreference matcher
+backtrack per start offset and do not depend on it.
 
-The differential in `fuzz/bre.fcyr` and `fuzz/re2.fcyr` checks the
-consequence: the single pass must find what an anchored run at each offset
-finds, in both match modes.
+vim's threads carry one more word, their **origin**: the offset the attempt
+began at. `\zs` rewrites group 0's start in the middle of a match, so the
+start slot cannot stand in for it. A search returns the origin, as the
+per-offset loop returned the offset it was trying. The ordering argument is
+unchanged: origins, not slot 0, are what increase along each list.
+
+The differentials in `fuzz/bre.fcyr`, `fuzz/re2.fcyr` and `fuzz/vim.fcyr`
+check the consequence: the single pass must find what an anchored run at each
+offset finds (in both match modes for re2, in all four magicness modes for
+vim, with codepoint-boundary offsets for re2 and vim).

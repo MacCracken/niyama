@@ -3,6 +3,11 @@
 **Status**: Accepted (amended by [ADR 0012](0012-pcre-explicit-backtrack-stack.md), 1.1.0, and [ADR 0013](0013-bre-gnu-operators-backrefs-leftmost-longest.md), 1.2.0)
 **Date**: 2026-05-05
 
+> **Update 2026-12-05 (1.2.1)** — a patch: no surface change. The vim opcode
+> list below is corrected to 0–16 (15 and 16 date from v1.0.9). ADR 0014
+> records the hardening, which changes no answer; the answer-changing review
+> findings are 1.3.0 scope (roadmap).
+>
 > **Update 2026-12-05 (1.2.0)** — ADR 0013 extends the frozen surface under
 > the additive rules below, in a niyama **minor** release rather than a
 > stdlib-side extension: cyrius re-vendors the fold byte-identical from the
@@ -226,7 +231,9 @@ Internal but part of the dist artifact ABI (consumers of
 - re2: 0–19 (v0.8.0 added UPROP=16, NUPROP=17, UCHAR=18, UCHAR_CI=19)
 - pcre: 0–30 (v0.8.0 added UPROP=24, NUPROP=25, UCHAR_CI=26,
   LOOKBEHIND=28, NLOOKBEHIND=29, RECURSE=30; opcode 27 unused)
-- vim: 0–14 (v0.8.0 added UPROP=12, NUPROP=13, UCHAR=14)
+- vim: 0–16 (v0.8.0 added UPROP=12, NUPROP=13, UCHAR=14; v1.0.9 added
+  WORDBEGIN=15, WORDEND=16 for `\<` / `\>`, after which BOUNDARY=10 and
+  NBOUNDARY=11 are no longer emitted. This list said 0–14 until 1.2.1.)
 - fuzzy: no opcodes (DP-based)
 
 Reserved-and-unused opcode slots (e.g. pcre 27) keep their

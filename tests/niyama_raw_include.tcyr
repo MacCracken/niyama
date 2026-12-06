@@ -10,6 +10,7 @@
 include "dist/niyama.cyr"
 include "lib/assert.cyr"
 
+# Run every test group; the exit code is the failure count.
 fn main() {
     alloc_init();
 

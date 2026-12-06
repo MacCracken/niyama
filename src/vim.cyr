@@ -24,7 +24,8 @@
 #   - \zs \ze match-position markers
 #   - POSIX bracket classes [[:alpha:]] etc. inside char classes
 #   - \d \D \w \W \s \S predefined classes
-#   - \1-\9 backreferences REJECTED at compile (default; v0.9.0 revisit)
+#   - \1-\9 backreferences REJECTED at compile (ADR 0009: a post-fold
+#     candidate if cyim asks)
 #
 # Out of scope for M4 (per ADR 0006):
 #   - Mid-pattern mode switching (\v \m \M \V mid-pattern) — opts-flag only
@@ -45,6 +46,9 @@ var VIM_OP_SPLIT      = 6;
 var VIM_OP_SAVE       = 7;
 var VIM_OP_BOL        = 8;
 var VIM_OP_EOL        = 9;
+# 10 / 11 — frozen numbers (ADR 0010); nothing emits them since v1.0.9, when
+# `\<` / `\>` moved to WORDBEGIN / WORDEND, and the matcher no longer has arms
+# for them (1.2.1).
 var VIM_OP_BOUNDARY   = 10;
 var VIM_OP_NBOUNDARY  = 11;
 # v0.8.0 — Unicode property class \p{L} / \P{L} via stdlib lib/unicode.
@@ -110,6 +114,9 @@ var _vim_saw_ze = 0;      # if 1, suppress implicit final SAVE 1
 
 # Process-lifetime scratch (lazy-init).
 var _vim_m_init = 0;
+# 1.2.1 — the NFA every compile builds in; a success is copied out of it
+# right-sized by _nfa_publish (process-lifetime, allocated by the lazy init).
+var _vim_cnfa = 0;
 var _vim_m_cur = 0;
 var _vim_m_next = 0;
 var _vim_m_lastgen = 0;
@@ -120,11 +127,11 @@ var _vim_m_gen = 0;
 # backstop: a repetition count that fits here can still exhaust the program.
 var VIM_MAX_QSPLITS = 1000;
 var _vim_q_splits = 0;
-# v1.0.9 — process-lifetime matcher scratch. These were alloc()'d fresh
-# inside _vim_pike_run, which runs once PER START POSITION of a search,
-# so an N-byte unanchored search burned 2*VIM_MAX_SAVES*8*N bytes of
-# bump heap that alloc() can never reclaim. Both arrays are fully
-# re-initialised at the top of every run, so sharing one copy across
+# v1.0.9 — process-lifetime matcher scratch (_vim_m_saves / _vim_m_msaves
+# below). These were alloc()'d fresh inside the matcher, which then ran once
+# PER START POSITION of a search, so an N-byte unanchored search burned
+# 2*VIM_MAX_SAVES*8*N bytes of bump heap that alloc() can never reclaim.
+# Both arrays are fully re-initialised before use, so sharing one copy across
 # runs is behaviour-identical.
 # v1.0.9 — brace-quantifier template buffer. {n,m} used to be compiled by
 # rewinding _vim_pos and RE-PARSING the atom once per repetition, re-running
@@ -134,32 +141,43 @@ var _vim_q_splits = 0;
 # shared _vim_q_splits scratch for nested quantifiers. We now snapshot the
 # compiled atom once and append relocated copies of it.
 var _vim_tmpl = 0;
+# 1.2.1 — a thread is 176 bytes: its pc, the offset its search attempt began
+# at (the origin), then VIM_MAX_SAVES save slots. A save buffer is the same
+# minus the pc: the origin, then the slots, so SAVE idx lives at word idx + 1.
+# The origin is what a search returns. Group 0's start is not it: `\zs`
+# rewrites slot 0 mid-pattern, and search has always returned the attempt.
 var _vim_m_saves = 0;
 var _vim_m_msaves = 0;
+# 1.2.1 — the saves a seed thread starts from: the origin (set per seed), then
+# every slot -1.
+var _vim_m_seed = 0;
+# 1.2.1 — save slots the compiled pattern uses: 2 per group, plus group 0. A
+# thread copies these and its origin, not all VIM_MAX_SAVES.
+var _vim_m_nsaves = 20;
 # v0.8.0 — UTF-8 codepoint scratch slot for UPROP / NUPROP.
 var _vim_m_cp_slot = 0;
 
 fn _vim_lazy_init(): i64 {
     _nfa_init();
     if (_vim_m_init == 1) { return 0; }
-    _vim_m_cur     = alloc(8 + VIM_MAX_INSTRS * 168);
-    _vim_m_next    = alloc(8 + VIM_MAX_INSTRS * 168);
+    _vim_m_cur     = alloc(8 + VIM_MAX_INSTRS * 176);
+    _vim_m_next    = alloc(8 + VIM_MAX_INSTRS * 176);
     _vim_m_lastgen = alloc(VIM_MAX_INSTRS * 8);
     _vim_q_splits  = alloc(VIM_MAX_QSPLITS * 8);
     _vim_tmpl      = alloc(VIM_MAX_INSTRS * 16);
-    _vim_m_saves   = alloc(VIM_MAX_SAVES * 8);
-    _vim_m_msaves  = alloc(VIM_MAX_SAVES * 8);
+    _vim_m_saves   = alloc((VIM_MAX_SAVES + 1) * 8);
+    _vim_m_msaves  = alloc((VIM_MAX_SAVES + 1) * 8);
+    _vim_m_seed    = alloc((VIM_MAX_SAVES + 1) * 8);
     _vim_m_cp_slot = alloc(8);
-    var i = 0;
-    while (i < VIM_MAX_INSTRS) {
-        store64(_vim_m_lastgen + i * 8, 0);
-        i = i + 1;
-    }
     # v1.0.9 — alloc() returns 0 on exhaustion (lib/alloc.cyr). Every pointer
     # above is dereferenced unconditionally by the compiler and matcher, so an
     # unchecked 0 turned heap exhaustion into a write to the NULL page. Bail
     # WITHOUT setting the init flag, so a later call retries rather than
-    # running on half-initialised state.
+    # running on half-initialised state. 1.2.1 — the checks come before the
+    # first store: the lastgen and seed fills below used to run first.
+    _vim_cnfa = alloc(VIM_NFA_HEADER_SIZE + VIM_MAX_INSTRS * 16 + VIM_MAX_CLASSES * 32);
+    if (_vim_cnfa == 0) { _vim_err = VIM_E_TOO_LARGE; return 0; }
+    if (_nfa_ready() == 0) { _vim_err = VIM_E_TOO_LARGE; return 0; }
     if (_vim_m_cur == 0) { _vim_err = VIM_E_TOO_LARGE; return 0; }
     if (_vim_m_next == 0) { _vim_err = VIM_E_TOO_LARGE; return 0; }
     if (_vim_m_lastgen == 0) { _vim_err = VIM_E_TOO_LARGE; return 0; }
@@ -167,7 +185,18 @@ fn _vim_lazy_init(): i64 {
     if (_vim_tmpl == 0) { _vim_err = VIM_E_TOO_LARGE; return 0; }
     if (_vim_m_saves == 0) { _vim_err = VIM_E_TOO_LARGE; return 0; }
     if (_vim_m_msaves == 0) { _vim_err = VIM_E_TOO_LARGE; return 0; }
+    if (_vim_m_seed == 0) { _vim_err = VIM_E_TOO_LARGE; return 0; }
     if (_vim_m_cp_slot == 0) { _vim_err = VIM_E_TOO_LARGE; return 0; }
+    var i = 0;
+    while (i < VIM_MAX_INSTRS) {
+        store64(_vim_m_lastgen + i * 8, 0);
+        i = i + 1;
+    }
+    var k = 0;
+    while (k <= VIM_MAX_SAVES) {
+        store64(_vim_m_seed + k * 8, 0 - 1);
+        k = k + 1;
+    }
     _vim_m_init = 1;
     _vim_m_gen = 1;
     return 0;
@@ -562,7 +591,7 @@ fn _vim_parse_class(): i64 {
             else {
                 var lc = _vim_lit_byte();
                 if (_vim_err != VIM_E_OK) { return 0 - 1; }
-                if (_vim_pos + 1 < _vim_pat_len && load8(_vim_pat + _vim_pos) == 45 && load8(_vim_pat + _vim_pos + 1) != 93) {
+                if (_nfa_range_dash(_vim_pat, _vim_pat_len, _vim_pos) == 1) {
                     _vim_pos = _vim_pos + 1;
                     var hi = _vim_lit_byte();
                     if (_vim_err != VIM_E_OK) { return 0 - 1; }
@@ -576,7 +605,7 @@ fn _vim_parse_class(): i64 {
         else {
             var lc2 = _vim_lit_byte();
             if (_vim_err != VIM_E_OK) { return 0 - 1; }
-            if (_vim_pos + 1 < _vim_pat_len && load8(_vim_pat + _vim_pos) == 45 && load8(_vim_pat + _vim_pos + 1) != 93) {
+            if (_nfa_range_dash(_vim_pat, _vim_pat_len, _vim_pos) == 1) {
                 _vim_pos = _vim_pos + 1;
                 var hi2 = _vim_lit_byte();
                 if (_vim_err != VIM_E_OK) { return 0 - 1; }
@@ -656,7 +685,7 @@ fn _vim_parse_primary(at_start): i64 {
         if (_vim_pos + 1 >= _vim_pat_len) { _vim_err = VIM_E_SYNTAX; return 0; }
         var e = load8(_vim_pat + _vim_pos + 1);
 
-        # \1-\9 — REJECTED per ADR 0006 (M4 default; v0.9.0 revisit).
+        # \1-\9 — REJECTED per ADR 0006 / ADR 0009.
         if (e >= 49 && e <= 57) {
             _vim_err = VIM_E_BACKREF_UNSUPPORTED;
             return 0;
@@ -928,8 +957,9 @@ fn _vim_apply_star_inline(body_start, lazy): i64 {
 
 # Apply brace quantifier: {n} {n,m} {n,} optionally with `-` for lazy.
 # At entry, _vim_pos is just past the opening `{` (whether bare or
-# backslash-prefixed). Caller passed `save_primary_start` to re-parse.
-fn _vim_apply_brace_q(save_primary_start, atom_start, has_bs): i64 {
+# backslash-prefixed). The atom is [atom_start, _vim_instr_n); copies are
+# appended from its template (v1.0.9).
+fn _vim_apply_brace_q(atom_start, has_bs): i64 {
     if (_vim_instr_n == atom_start) { _vim_err = VIM_E_SYNTAX; return 0; }
     # v1.0.9 — snapshot the compiled atom; repetitions are relocated copies.
     var tmpl_n = _vim_tmpl_save(atom_start, _vim_instr_n);
@@ -942,7 +972,11 @@ fn _vim_apply_brace_q(save_primary_start, atom_start, has_bs): i64 {
     var n_min = 0;
     var have_min = 0;
     while (_vim_pos < _vim_pat_len && load8(_vim_pat + _vim_pos) >= 48 && load8(_vim_pat + _vim_pos) <= 57) {
-        n_min = n_min * 10 + (load8(_vim_pat + _vim_pos) - 48);
+        # 1.2.1 — saturate. The count used to wrap: a 20-digit one came out small
+        # and compiled as that many copies (`a{18446744073709551617}` was `a{1}`).
+        # Past 1,000,000 it now stays above every ceiling, so it is refused.
+        if (n_min <= 1000000) { n_min = n_min * 10 + (load8(_vim_pat + _vim_pos) - 48); }
+        if (n_min > 1000000) { n_min = 1000001; }
         _vim_pos = _vim_pos + 1;
         have_min = 1;
     }
@@ -953,7 +987,8 @@ fn _vim_apply_brace_q(save_primary_start, atom_start, has_bs): i64 {
         n_max = 0;
         var have_max = 0;
         while (_vim_pos < _vim_pat_len && load8(_vim_pat + _vim_pos) >= 48 && load8(_vim_pat + _vim_pos) <= 57) {
-            n_max = n_max * 10 + (load8(_vim_pat + _vim_pos) - 48);
+            if (n_max <= 1000000) { n_max = n_max * 10 + (load8(_vim_pat + _vim_pos) - 48); }
+            if (n_max > 1000000) { n_max = 1000001; }
             _vim_pos = _vim_pos + 1;
             have_max = 1;
         }
@@ -1048,7 +1083,6 @@ fn _vim_apply_brace_q(save_primary_start, atom_start, has_bs): i64 {
 }
 
 fn _vim_parse_atom(at_start): i64 {
-    var save_primary_start = _vim_pos;
     var atom_start = _vim_instr_n;
     _vim_parse_primary(at_start);
     if (_vim_err != VIM_E_OK) { return 0; }
@@ -1065,7 +1099,7 @@ fn _vim_parse_atom(at_start): i64 {
     # Bare brace-quantifier?
     if (_vim_brace_open_bare(c) == 1) {
         _vim_pos = _vim_pos + 1;
-        _vim_apply_brace_q(save_primary_start, atom_start, 0);
+        _vim_apply_brace_q(atom_start, 0);
         return 0;
     }
 
@@ -1079,7 +1113,7 @@ fn _vim_parse_atom(at_start): i64 {
         }
         if (_vim_brace_open_after_bs(e) == 1) {
             _vim_pos = _vim_pos + 2;
-            _vim_apply_brace_q(save_primary_start, atom_start, 1);
+            _vim_apply_brace_q(atom_start, 1);
             return 0;
         }
     }
@@ -1141,8 +1175,17 @@ fn _vim_parse_alt(): i64 {
 
 # === Compiler entry ==================================================
 
+# Compile a NUL-terminated vim pattern in magicness `mode` (VIM_MODE_*).
+# Returns an opaque NFA pointer, or 0 with the code in niyama_vim_last_error().
 fn niyama_vim_compile_opts(pat, mode): i64 {
     _vim_lazy_init();
+    # 1.2.1 — a failed lazy init used to be overwritten by the error reset
+    # below, and compile went on to use the NULL scratch; the NFA alloc() was
+    # never checked either. Both now fail as TOO_LARGE, as in bre and re2.
+    if (_vim_m_init == 0) {
+        _vim_last_err = VIM_E_TOO_LARGE;
+        return 0;
+    }
     if (mode < 0 || mode > 3) {
         _vim_last_err = VIM_E_INVALID_MODE;
         return 0;
@@ -1150,7 +1193,7 @@ fn niyama_vim_compile_opts(pat, mode): i64 {
     var n = strlen(pat);
     var instr_bytes = VIM_MAX_INSTRS * 16;
     var class_bytes = VIM_MAX_CLASSES * 32;
-    var nfa = alloc(VIM_NFA_HEADER_SIZE + instr_bytes + class_bytes);
+    var nfa = _vim_cnfa;
     var instrs = nfa + VIM_NFA_HEADER_SIZE;
     var classes = instrs + instr_bytes;
     store64(nfa + VIM_OFF_INSTRS_OFF,  VIM_NFA_HEADER_SIZE);
@@ -1197,7 +1240,8 @@ fn niyama_vim_compile_opts(pat, mode): i64 {
         # _vim_emit_raw, so it bypasses that function's MAX_INSTRS ceiling. Without
         # this guard a deeply-nested pattern walks _vim_instr_n past the end of the
         # NFA's instruction region and _vim_shift_right writes out of bounds.
-        if (_vim_instr_n >= VIM_MAX_INSTRS) { _vim_err = VIM_E_TOO_LARGE; return 0; }
+        # 1.2.1 — _vim_last_err too: it was left at the previous compile's code.
+        if (_vim_instr_n >= VIM_MAX_INSTRS) { _vim_err = VIM_E_TOO_LARGE; _vim_last_err = _vim_err; return 0; }
         _vim_shift_right(lstart, lend);
         _vim_shift_targets_one(lstart, lend);
         _vim_instr_n = _vim_instr_n + 1;
@@ -1221,14 +1265,20 @@ fn niyama_vim_compile_opts(pat, mode): i64 {
     store64(nfa + VIM_OFF_INSTR_COUNT, _vim_instr_n);
     store64(nfa + VIM_OFF_CLASS_COUNT, _vim_class_n);
     store64(nfa + VIM_OFF_CAPTURES,    _vim_capture_n);
+    _nfa_find_lits(nfa + VIM_NFA_HEADER_SIZE, _vim_instr_n);
+    var out = _nfa_publish(nfa, VIM_NFA_HEADER_SIZE, _vim_instr_n, _vim_class_n, 0,
+      VIM_OFF_INSTRS_OFF, VIM_OFF_CLASSES_OFF, 0 - 1);
+    if (out == 0) { _vim_last_err = VIM_E_TOO_LARGE; return 0; }
     _vim_last_err = VIM_E_OK;
-    return nfa;
+    return out;
 }
 
+# niyama_vim_compile_opts in VIM_MODE_MAGIC, vim's default.
 fn niyama_vim_compile(pat): i64 {
     return niyama_vim_compile_opts(pat, VIM_MODE_MAGIC);
 }
 
+# The VIM_E_* code from the most recent compile.
 fn niyama_vim_last_error(): i64 {
     return _vim_last_err;
 }
@@ -1241,13 +1291,6 @@ fn _vim_at_word_char(input, input_len, pos): i64 {
     return _posix_is_word_char(input, input_len, pos);
 }
 
-fn _vim_is_boundary(input, input_len, pos): i64 {
-    var l = _vim_at_word_char(input, input_len, pos - 1);
-    var r = _vim_at_word_char(input, input_len, pos);
-    if (l != r) { return 1; }
-    return 0;
-}
-
 fn _vim_class_get_at(class_base, ci, c): i64 {
     if (c < 0)   { return 0; }
     if (c > 255) { return 0; }
@@ -1257,16 +1300,17 @@ fn _vim_class_get_at(class_base, ci, c): i64 {
     return 0;
 }
 
-# v1.0.9 — copy thread `ti`'s save slots out of `list_base` into `dst`. The
+# v1.0.9 — copy thread `ti`'s save words out of `list_base` into `dst`. The
 # matcher had this exact loop hand-inlined once per opcode arm (19 copies
-# across bre/re2/vim), each repeating the 168-byte thread stride and the
-# 8-byte header offset. One transcription error in any of them would have
-# silently corrupted captures for that one opcode.
+# across bre/re2/vim), each repeating the thread stride and the 8-byte header
+# offset. One transcription error in any of them would have silently corrupted
+# captures for that one opcode. 1.2.1 — the words are the origin and the
+# pattern's _vim_m_nsaves slots (see _vim_m_saves).
 fn _vim_thread_saves_to(list_base, ti, dst): i64 {
+    var src = list_base + 8 + ti * 176 + 8;
     var k = 0;
-    while (k < VIM_MAX_SAVES) {
-        var v = load64(list_base + 8 + ti * 168 + 8 + k * 8);
-        store64(dst + k * 8, v);
+    while (k <= _vim_m_nsaves) {
+        store64(dst + k * 8, load64(src + k * 8));
         k = k + 1;
     }
     return 0;
@@ -1290,11 +1334,12 @@ fn _vim_add_thread(list_base, pc, input, input_len, pos, saves, instrs): i64 {
         _vim_add_thread(list_base, b, input, input_len, pos, saves, instrs);
     }
     elif (op == VIM_OP_SAVE) {
-        var idx = (w0 >> 8) & 0xFF;
-        var prev = load64(saves + idx * 8);
-        store64(saves + idx * 8, pos);
+        # Slot idx is word idx + 1: word 0 is the origin.
+        var slot = saves + ((w0 >> 8) & 0xFF) * 8 + 8;
+        var prev = load64(slot);
+        store64(slot, pos);
         _vim_add_thread(list_base, pc + 1, input, input_len, pos, saves, instrs);
-        store64(saves + idx * 8, prev);
+        store64(slot, prev);
     }
     elif (op == VIM_OP_BOL) {
         var ok = 0;
@@ -1309,16 +1354,6 @@ fn _vim_add_thread(list_base, pc, input, input_len, pos, saves, instrs): i64 {
         if (pos == input_len) { ok2 = 1; }
         elif (load8(input + pos) == 10) { ok2 = 1; }
         if (ok2 == 1) { _vim_add_thread(list_base, pc + 1, input, input_len, pos, saves, instrs); }
-    }
-    elif (op == VIM_OP_BOUNDARY) {
-        if (_vim_is_boundary(input, input_len, pos) == 1) {
-            _vim_add_thread(list_base, pc + 1, input, input_len, pos, saves, instrs);
-        }
-    }
-    elif (op == VIM_OP_NBOUNDARY) {
-        if (_vim_is_boundary(input, input_len, pos) == 0) {
-            _vim_add_thread(list_base, pc + 1, input, input_len, pos, saves, instrs);
-        }
     }
     elif (op == VIM_OP_WORDBEGIN) {
         var lw = _vim_at_word_char(input, input_len, pos - 1);
@@ -1336,11 +1371,11 @@ fn _vim_add_thread(list_base, pc, input, input_len, pos, saves, instrs): i64 {
     }
     else {
         var n = load64(list_base);
-        store64(list_base + 8 + n * 168, pc);
+        var tb = list_base + 8 + n * 176;
+        store64(tb, pc);
         var k = 0;
-        while (k < VIM_MAX_SAVES) {
-            var v = load64(saves + k * 8);
-            store64(list_base + 8 + n * 168 + 8 + k * 8, v);
+        while (k <= _vim_m_nsaves) {
+            store64(tb + 8 + k * 8, load64(saves + k * 8));
             k = k + 1;
         }
         store64(list_base, n + 1);
@@ -1348,20 +1383,68 @@ fn _vim_add_thread(list_base, pc, input, input_len, pos, saves, instrs): i64 {
     return 0;
 }
 
-fn _vim_pike_run(nfa, input, input_len, start_pos): i64 {
+# 1.2.1 — the ASCII byte every match must start with, or -1. When the program
+# is SAVEs (the implicit group-0 start, any `\zs`) and then a CHAR below 128, a
+# search with no live thread can skip straight to the next occurrence of that
+# byte. An ASCII byte is never inside a UTF-8 sequence, so the skip lands where
+# a codepoint step would. Same rule as re2's.
+fn _vim_first_byte(nfa, instrs): i64 {
+    var n = load64(nfa + VIM_OFF_INSTR_COUNT);
+    var pc = 0;
+    while (pc < n) {
+        var w0 = load64(instrs + pc * 16);
+        var op = w0 & 0xFF;
+        if (op == VIM_OP_CHAR) {
+            var c = (w0 >> 8) & 0xFF;
+            if (c < 128) { return c; }
+            return 0 - 1;
+        }
+        if (op != VIM_OP_SAVE) { return 0 - 1; }
+        pc = pc + 1;
+    }
+    return 0 - 1;
+}
+
+# 1.2.1 — one Pike pass over the subject, from `from` to the end. Returns the
+# offset the winning attempt began at, or -1.
+#
+# Through 1.2.0 a search restarted an anchored Pike run at every byte offset,
+# and each run could scan to the end, so one search was O(L^2 * m): the bre
+# and re2 searches had the same loop until 1.2.0 (ADR 0013). Now a thread for
+# the program start is seeded at each step, behind every live thread, so the
+# whole search is one O(L * m) pass. Seeds stop once a match is found; with
+# `anchored` only `from` is seeded.
+#
+# Leftmost-first: a thread's priority is its place in the list, and earlier
+# attempts sit ahead of later ones (architecture note 005), so the first MATCH
+# in list order cuts every thread behind it, as the per-attempt runs did. A
+# thread carries its origin because `\zs` moves group 0's start: the search
+# result is the origin, the group-0 start is the slot.
+#
+# Seeds land on codepoint boundaries. The old loop also tried offsets inside a
+# UTF-8 sequence, where a continuation byte decodes as U+FFFD and steps one
+# byte, so `..$` matched at offset 1 of the three-byte `€`. vim itself never
+# starts a match inside a character.
+fn _vim_pike_exec(nfa, input, input_len, from, anchored): i64 {
     _vim_lazy_init();
+    if (_vim_m_init == 0) { return 0 - 1; }
     var instrs = nfa + load64(nfa + VIM_OFF_INSTRS_OFF);
     var class_base = nfa + load64(nfa + VIM_OFF_CLASSES_OFF);
-    var matched = 0 - 1;
-    var saves_scratch = _vim_m_saves;
-    var k = 0;
-    while (k < VIM_MAX_SAVES) {
-        store64(saves_scratch + k * 8, 0 - 1);
-        k = k + 1;
+    # 1.2.1 — a subject without one of the program's required literals cannot
+    # match (_nfa_find_lits); answer before running a thread. The block sits
+    # after the class bitmaps.
+    var lits = class_base + load64(nfa + VIM_OFF_CLASS_COUNT) * 32;
+    if (load64(lits) != 0) {
+        if (_nfa_lits_ok(lits, input, from, input_len) == 0) {
+            store64(nfa + VIM_OFF_MATCH_START, 0 - 1);
+            store64(nfa + VIM_OFF_MATCH_END,   0 - 1);
+            return 0 - 1;
+        }
     }
+    var saves_scratch = _vim_m_saves;
     var match_saves = _vim_m_msaves;
     var k2 = 0;
-    while (k2 < VIM_MAX_SAVES) {
+    while (k2 <= VIM_MAX_SAVES) {
         store64(match_saves + k2 * 8, 0 - 1);
         k2 = k2 + 1;
     }
@@ -1369,11 +1452,48 @@ fn _vim_pike_run(nfa, input, input_len, start_pos): i64 {
     var nxt = _vim_m_next;
     store64(cur, 0);
     store64(nxt, 0);
+    _vim_m_nsaves = load64(nfa + VIM_OFF_CAPTURES) * 2 + 2;
+    var first = 0 - 1;
+    if (anchored == 0) { first = _vim_first_byte(nfa, instrs); }
+    var best_origin = 0 - 1;
+    var best_end = 0 - 1;
+    var seeding = 1;
+    var pos = from;
     _vim_m_gen = _vim_m_gen + 1;
-    _vim_add_thread(cur, 0, input, input_len, start_pos, saves_scratch, instrs);
-    var pos = start_pos;
     var done = 0;
     while (done == 0) {
+        if (seeding == 1) {
+            if (first >= 0) {
+                if (load64(cur) == 0) {
+                    # Nothing alive: the next match starts at a `first` byte.
+                    var p2 = pos;
+                    var scan = 1;
+                    while (scan == 1) {
+                        if (p2 >= input_len) { scan = 0; }
+                        elif (load8(input + p2) == first) { scan = 0; }
+                        else { p2 = p2 + 1; }
+                    }
+                    if (p2 != pos) {
+                        pos = p2;
+                        # The dedup marks of this generation were made at the
+                        # old position.
+                        _vim_m_gen = _vim_m_gen + 1;
+                    }
+                }
+            }
+            # A seed at a byte other than `first` dies at its first CHAR, so
+            # skip planting it.
+            var plant = 1;
+            if (first >= 0) {
+                if (pos >= input_len) { plant = 0; }
+                elif (load8(input + pos) != first) { plant = 0; }
+            }
+            if (plant == 1) {
+                store64(_vim_m_seed, pos);
+                _vim_add_thread(cur, 0, input, input_len, pos, _vim_m_seed, instrs);
+            }
+            if (anchored == 1) { seeding = 0; }
+        }
         # v0.8.0 — codepoint-stepped (mirrors re2). Decode UTF-8 cp +
         # step at top so all consumers schedule successors at pos + step.
         var c = 0 - 1;
@@ -1392,60 +1512,51 @@ fn _vim_pike_run(nfa, input, input_len, start_pos): i64 {
         var n_cur = load64(cur);
         var ti = 0;
         while (ti < n_cur) {
-            var pc = load64(cur + 8 + ti * 168);
+            var tb = cur + 8 + ti * 176;
+            var pc = load64(tb);
             var iw0 = load64(instrs + pc * 16);
             var iop = iw0 & 0xFF;
+            var adv = 0;
             if (iop == VIM_OP_MATCH) {
-                matched = pos;
+                best_origin = load64(tb + 8);
+                best_end = pos;
                 _vim_thread_saves_to(cur, ti, match_saves);
                 ti = n_cur;
+                seeding = 0;
+            }
+            elif (c < 0) {
+                # Past the end: nothing below consumes.
+                adv = 0;
             }
             elif (iop == VIM_OP_CHAR) {
-                var want = (iw0 >> 8) & 0xFF;
-                if (c >= 0 && c == want) {
-                    _vim_thread_saves_to(cur, ti, saves_scratch);
-                    _vim_add_thread(nxt, pc + 1, input, input_len, pos + step, saves_scratch, instrs);
-                }
+                if (c == ((iw0 >> 8) & 0xFF)) { adv = 1; }
             }
             elif (iop == VIM_OP_UCHAR) {
                 # v0.8.0 — codepoint literal match.
-                var u_want = (iw0 >> 32) & 0x1FFFFF;
-                if (cp >= 0 && cp == u_want) {
-                    _vim_thread_saves_to(cur, ti, saves_scratch);
-                    _vim_add_thread(nxt, pc + 1, input, input_len, pos + step, saves_scratch, instrs);
-                }
+                if (cp == ((iw0 >> 32) & 0x1FFFFF)) { adv = 1; }
             }
             elif (iop == VIM_OP_ANY) {
-                if (c >= 0) {
+                adv = 1;
+            }
+            elif (iop == VIM_OP_CLASS) {
+                adv = _vim_class_get_at(class_base, (iw0 >> 8) & 0xFF, c);
+            }
+            elif (iop == VIM_OP_NCLASS) {
+                adv = 1 - _vim_class_get_at(class_base, (iw0 >> 8) & 0xFF, c);
+            }
+            elif (iop == VIM_OP_UPROP) {
+                # v0.8.0 — \p{NAME} / \P{NAME} via stdlib unicode_category.
+                adv = _uprops_test(cp, (iw0 >> 32) & 0x3FFFFFFF);
+            }
+            elif (iop == VIM_OP_NUPROP) {
+                adv = 1 - _uprops_test(cp, (iw0 >> 32) & 0x3FFFFFFF);
+            }
+            if (adv == 1) {
+                # Skip the copy when pc + 1 already has a thread there this
+                # step: the add would drop it.
+                if (load64(_vim_m_lastgen + (pc + 1) * 8) != _vim_m_gen) {
                     _vim_thread_saves_to(cur, ti, saves_scratch);
                     _vim_add_thread(nxt, pc + 1, input, input_len, pos + step, saves_scratch, instrs);
-                }
-            }
-            elif (iop == VIM_OP_CLASS || iop == VIM_OP_NCLASS) {
-                if (c >= 0) {
-                    var ci = (iw0 >> 8) & 0xFF;
-                    var hit = _vim_class_get_at(class_base, ci, c);
-                    if (iop == VIM_OP_NCLASS) {
-                        if (hit == 1) { hit = 0; } else { hit = 1; }
-                    }
-                    if (hit == 1) {
-                        _vim_thread_saves_to(cur, ti, saves_scratch);
-                        _vim_add_thread(nxt, pc + 1, input, input_len, pos + step, saves_scratch, instrs);
-                    }
-                }
-            }
-            elif (iop == VIM_OP_UPROP || iop == VIM_OP_NUPROP) {
-                # v0.8.0 — \p{NAME} / \P{NAME} via stdlib unicode_category.
-                if (cp >= 0) {
-                    var u_mask = (iw0 >> 32) & 0x3FFFFFFF;
-                    var u_hit = _uprops_test(cp, u_mask);
-                    if (iop == VIM_OP_NUPROP) {
-                        if (u_hit == 1) { u_hit = 0; } else { u_hit = 1; }
-                    }
-                    if (u_hit == 1) {
-                        _vim_thread_saves_to(cur, ti, saves_scratch);
-                        _vim_add_thread(nxt, pc + 1, input, input_len, pos + step, saves_scratch, instrs);
-                    }
                 }
             }
             ti = ti + 1;
@@ -1454,62 +1565,72 @@ fn _vim_pike_run(nfa, input, input_len, start_pos): i64 {
         cur = nxt;
         nxt = swap;
         store64(nxt, 0);
-        if (pos > input_len) { done = 1; }
-        elif (load64(cur) == 0) { done = 1; }
-        else { pos = pos + step; }
+        if (pos >= input_len) { done = 1; }
+        elif (seeding == 0) {
+            if (load64(cur) == 0) { done = 1; }
+        }
+        if (done == 0) { pos = pos + step; }
     }
-    if (matched >= 0) {
+    if (best_end >= 0) {
         var ks5 = 0;
         while (ks5 < VIM_MAX_SAVES) {
-            store64(nfa + VIM_OFF_SAVES + ks5 * 8, load64(match_saves + ks5 * 8));
+            store64(nfa + VIM_OFF_SAVES + ks5 * 8, load64(match_saves + ks5 * 8 + 8));
             ks5 = ks5 + 1;
         }
-        store64(nfa + VIM_OFF_MATCH_START, load64(match_saves));
-        store64(nfa + VIM_OFF_MATCH_END,   matched);
-    } else {
-        store64(nfa + VIM_OFF_MATCH_START, 0 - 1);
-        store64(nfa + VIM_OFF_MATCH_END,   0 - 1);
+        store64(nfa + VIM_OFF_MATCH_START, load64(match_saves + 8));
+        store64(nfa + VIM_OFF_MATCH_END,   best_end);
+        return best_origin;
     }
-    return matched;
+    store64(nfa + VIM_OFF_MATCH_START, 0 - 1);
+    store64(nfa + VIM_OFF_MATCH_END,   0 - 1);
+    return 0 - 1;
 }
 
 # === Public API ======================================================
 
+# 1 if the pattern matches at offset 0 of NUL-terminated `s` (it need not
+# reach the end), else 0. Groups are readable with niyama_vim_group_*.
 fn niyama_vim_match(nfa, s): i64 {
     if (nfa == 0) { return 0; }
     var len = strlen(s);
-    var r = _vim_pike_run(nfa, s, len, 0);
+    var r = _vim_pike_exec(nfa, s, len, 0, 1);
     if (r >= 0) { return 1; }
     return 0;
 }
 
+# The offset of the first matching attempt in NUL-terminated `s`, or -1.
 fn niyama_vim_search(nfa, s): i64 {
     if (nfa == 0) { return 0 - 1; }
     var len = strlen(s);
     return niyama_vim_search_at(nfa, s, len, 0);
 }
 
+# The offset of the first matching attempt in `s[from..len)` at or after
+# `from`, on a codepoint boundary, or -1. With `\zs` the match itself starts
+# later: read it from niyama_vim_group_start(nfa, 0). -1 for a negative
+# `from` / `len` or `from > len`.
 fn niyama_vim_search_at(nfa, s, len, from): i64 {
     if (nfa == 0) { return 0 - 1; }
     # v1.0.9 — `from` is caller-supplied and was never validated; a negative
     # value walked the matcher backwards off the front of the subject buffer.
     if (from < 0) { return 0 - 1; }
     if (len < 0) { return 0 - 1; }
-    var i = from;
-    while (i <= len) {
-        var r = _vim_pike_run(nfa, s, len, i);
-        if (r >= 0) { return i; }
-        i = i + 1;
-    }
-    return 0 - 1;
+    # 1.2.1 — past the end there is nothing to search. The old per-offset loop
+    # never ran there; the single pass would seed a thread beyond the subject.
+    if (from > len) { return 0 - 1; }
+    return _vim_pike_exec(nfa, s, len, from, 0);
 }
 
+# Start of group `n` (0 = the whole match, moved by `\zs`) from the last
+# successful match / search on this NFA, or -1 when it did not participate.
 fn niyama_vim_group_start(nfa, n): i64 {
     if (nfa == 0)        { return 0 - 1; }
     if (n < 0 || n > 9)  { return 0 - 1; }
     return load64(nfa + VIM_OFF_SAVES + n * 16);
 }
 
+# End (exclusive) of group `n` (0 = the whole match, moved by `\ze`) from the
+# last successful match / search on this NFA, or -1.
 fn niyama_vim_group_end(nfa, n): i64 {
     if (nfa == 0)        { return 0 - 1; }
     if (n < 0 || n > 9)  { return 0 - 1; }

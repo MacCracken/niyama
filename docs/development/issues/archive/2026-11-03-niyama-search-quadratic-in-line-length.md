@@ -43,7 +43,7 @@ The niyama-only loop and kriya's `grep` agree, so the cost is all in the engine.
 `repros/2026-11-03-niyama-search-quadratic.cyr` prints the first table:
 
 ```sh
-cyrius build docs/development/issues/repros/2026-11-03-niyama-search-quadratic.cyr /tmp/nq && /tmp/nq
+cyrius build docs/development/issues/archive/repros/2026-11-03-niyama-search-quadratic.cyr /tmp/nq && /tmp/nq
 ```
 
 Fixture for the second table: `python3 -c "print('\n'.join('line %06d of the fixture text, padded out a little' % i for i in range(1, 300001)))" > fx.txt`.

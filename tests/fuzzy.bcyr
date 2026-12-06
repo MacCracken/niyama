@@ -25,12 +25,26 @@ var _input_long = 0;     # 256 bytes
 
 # === Compile benches =================================================
 
+# Concatenate two strings into a fresh buffer: keeps a long bench input inside
+# the 120-column lint limit, byte-identical to the one literal it replaced.
+fn _join(a, b) {
+    var la = strlen(a);
+    var lb = strlen(b);
+    var r = alloc(la + lb + 1);
+    memcpy(r, a, la);
+    memcpy(r + la, b, lb);
+    store8(r + la + lb, 0);
+    return r;
+}
+
+# Bench row `fuzzy_compile_default`.
 fn b_compile_default() {
     var h = niyama_fuzzy_compile("config");
     if (h == 0) { return 0 - 1; }
     return 0;
 }
 
+# Bench row `fuzzy_compile_opts`.
 fn b_compile_opts() {
     var h = niyama_fuzzy_compile_opts("config", 2, FUZZY_FLAG_CASE_INSENSITIVE);
     if (h == 0) { return 0 - 1; }
@@ -39,10 +53,12 @@ fn b_compile_opts() {
 
 # === Distance benches ================================================
 
+# Bench row `fuzzy_distance_short`.
 fn b_distance_short() {
     return niyama_fuzzy_distance(_h_short, "confg");
 }
 
+# Bench row `fuzzy_distance_long`.
 fn b_distance_long() {
     # Distance against a longer text — full DP grows.
     return niyama_fuzzy_distance(_h_short, "the quick brown fox jumps over");
@@ -50,32 +66,39 @@ fn b_distance_long() {
 
 # === Match / search / prefix benches =================================
 
+# Bench row `fuzzy_match`.
 fn b_match() {
     return niyama_fuzzy_match(_h_short, "confg");
 }
 
+# Bench row `fuzzy_search_short`.
 fn b_search_short() {
     return niyama_fuzzy_search(_h_short, _input_medium);
 }
 
+# Bench row `fuzzy_search_long_256B`.
 fn b_search_long() {
     return niyama_fuzzy_search(_h_short, _input_long);
 }
 
+# Bench row `fuzzy_search_prefix`.
 fn b_search_prefix() {
     return niyama_fuzzy_search_prefix(_h_short, "config-set-default");
 }
 
+# Bench row `fuzzy_case_insensitive`.
 fn b_case_insensitive() {
     return niyama_fuzzy_match(_h_ci, "CONFIG");
 }
 
 # === Larger pattern bench ============================================
 
+# Bench row `fuzzy_medium_pattern_distance`.
 fn b_medium_distance() {
     return niyama_fuzzy_distance(_h_medium, "the quick brown fox jumps over the lazy dog ok");
 }
 
+# Build the fixtures, run every bench row and print the report.
 fn main() {
     alloc_init();
 
@@ -85,7 +108,11 @@ fn main() {
 
     _input_short  = "confg";
     _input_medium = "config-set --default value";
-    _input_long   = "lorem ipsum dolor sit amet, consectetur adipiscing elit, sed do eiusmod tempor incididunt ut labore et dolore magna aliqua. config is somewhere here. ut enim ad minim veniam, quis nostrud exercitation ullamco";
+    _input_long   = _join(
+      _join(
+        "lorem ipsum dolor sit amet, consectetur adipiscing elit, sed do eiusmod ",
+        "tempor incididunt ut labore et dolore magna aliqua. config is somewhere "),
+      "here. ut enim ad minim veniam, quis nostrud exercitation ullamco");
 
     var benches = vec_new();
 

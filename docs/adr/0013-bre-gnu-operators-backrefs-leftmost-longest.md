@@ -9,7 +9,7 @@ kriya (a coreutils-equivalent) has consumed `niyama_bre` and `niyama_re2`
 through the cyrius fold since its `grep` shipped. Its `grep`, `find -regex` and
 `nl -b p` compile through them. It was not listed as a consumer, so five gaps
 it had recorded in its own roadmap since 1.6.x reached this repo only on
-2026-11-03, as `docs/development/issues/2026-11-03-niyama-*.md`. All five were
+2026-11-03, as `docs/development/issues/archive/2026-11-03-niyama-*.md`. All five were
 reproduced on 1.1.0 (8df7fb3) built with the 6.7.18 pin.
 
 1. **GNU operators read as literals** (High: a silent wrong answer).

@@ -19,6 +19,8 @@ include "src/bre.cyr"
 
 # xorshift32 PRNG — deterministic across runs for reproducibility.
 var _rng_state = 0x12345678;
+# xorshift32 step: the next pseudo-random value. The fixed seed keeps every
+# run reproducible.
 fn rng() {
     var x = _rng_state;
     x = x ^ (x << 13);
@@ -65,6 +67,8 @@ fn gen_input(buf, n) {
     return 0;
 }
 
+# Compile one random pattern: a refusal must carry an error code, and a
+# handle must search without crashing.
 fn fuzz_one(pat_buf, in_buf) {
     var nfa = niyama_bre_compile(pat_buf);
     if (nfa == 0) {
@@ -219,6 +223,7 @@ fn diff_one(pat, pat2, s) {
     return 0;
 }
 
+# Run the sweeps and differentials; the exit code is the failure count.
 fn main() {
     alloc_init();
 

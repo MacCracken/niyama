@@ -29,39 +29,50 @@ var _input_short = 0;
 var _input_long = 0;
 var _input_zs_ze = 0;
 var _input_word = 0;
+# 1.2.1 rows.
+var _h_long_line = 0;       # a.*b — the quadratic-search row
+var _h_utf8 = 0;            # a codepoint literal in multibyte text
+var _input_8k = 0;          # 8,000 'a', no 'b'
+var _input_utf8 = 0;
 
 # === Compile benches per mode ========================================
 
+# Bench row `vim_compile_magic`.
 fn b_compile_magic() {
     var nfa = niyama_vim_compile("\\(foo\\)\\+");
     if (nfa == 0) { return 0 - 1; }
     return 0;
 }
 
+# Bench row `vim_compile_very_magic`.
 fn b_compile_very_magic() {
     var nfa = niyama_vim_compile_opts("(foo)+", VIM_MODE_VERY_MAGIC);
     if (nfa == 0) { return 0 - 1; }
     return 0;
 }
 
+# Bench row `vim_compile_nomagic`.
 fn b_compile_nomagic() {
     var nfa = niyama_vim_compile_opts("\\(foo\\)\\+", VIM_MODE_NOMAGIC);
     if (nfa == 0) { return 0 - 1; }
     return 0;
 }
 
+# Bench row `vim_compile_very_nomagic`.
 fn b_compile_very_nomagic() {
     var nfa = niyama_vim_compile_opts("\\(foo\\)\\+", VIM_MODE_VERY_NOMAGIC);
     if (nfa == 0) { return 0 - 1; }
     return 0;
 }
 
+# Bench row `vim_compile_zs_ze`.
 fn b_compile_zs_ze() {
     var nfa = niyama_vim_compile("foo\\zsbar\\zebaz");
     if (nfa == 0) { return 0 - 1; }
     return 0;
 }
 
+# Bench row `vim_compile_posix`.
 fn b_compile_posix() {
     var nfa = niyama_vim_compile("[[:alpha:]]\\+");
     if (nfa == 0) { return 0 - 1; }
@@ -70,34 +81,55 @@ fn b_compile_posix() {
 
 # === Search benches ==================================================
 
+# Bench row `vim_search_magic`.
 fn b_search_magic() {
     return niyama_vim_search(_h_magic, _input_long);
 }
 
+# Bench row `vim_search_very_magic`.
 fn b_search_very_magic() {
     return niyama_vim_search(_h_very_magic, _input_long);
 }
 
+# Bench row `vim_search_nomagic`.
 fn b_search_nomagic() {
     return niyama_vim_search(_h_nomagic, _input_long);
 }
 
+# Bench row `vim_search_very_nomagic`.
 fn b_search_very_nomagic() {
     return niyama_vim_search(_h_very_nomagic, _input_long);
 }
 
+# Bench row `vim_search_zs_ze`.
 fn b_search_zs_ze() {
     return niyama_vim_search(_h_zs_ze, _input_zs_ze);
 }
 
+# Bench row `vim_search_posix`.
 fn b_search_posix() {
     return niyama_vim_search(_h_posix, _input_long);
 }
 
+# Bench row `vim_search_word_bound`.
 fn b_search_word_bound() {
     return niyama_vim_search(_h_word_bound, _input_word);
 }
 
+# === 1.2.1 rows ======================================================
+
+# 1.2.0 restarted the Pike run at every offset, and each run scanned to the
+# end: quadratic in the line.
+fn b_search_long_line_8k() {
+    return niyama_vim_search(_h_long_line, _input_8k);
+}
+
+# Seeds and steps on codepoint boundaries through two- and three-byte text.
+fn b_search_utf8() {
+    return niyama_vim_search(_h_utf8, _input_utf8);
+}
+
+# Build the fixtures, run every bench row and print the report.
 fn main() {
     alloc_init();
 
@@ -113,6 +145,14 @@ fn main() {
     _input_long  = "lorem ipsum foo bar baz consectetur adipiscing elit foo bar in the middle";
     _input_zs_ze = "foobarbaz";
     _input_word  = "the word that we want here";
+
+    _h_long_line = niyama_vim_compile("a.*b");
+    _h_utf8      = niyama_vim_compile("€ \\p{L}\\+");
+    _input_8k = alloc(8001);
+    var fi = 0;
+    while (fi < 8000) { store8(_input_8k + fi, 97); fi = fi + 1; }
+    store8(_input_8k + 8000, 0);
+    _input_utf8 = "prix: déjà vu, 5 € à payer — naïve café crème, total 12 € ensuite";
 
     var benches = vec_new();
 
@@ -167,6 +207,14 @@ fn main() {
     var s7 = bench_new("vim_search_word_bound");
     bench_run(s7, &b_search_word_bound, 10000);
     vec_push(benches, s7);
+
+    var n1 = bench_new("vim_search_long_line_8k");
+    bench_run(n1, &b_search_long_line_8k, 100);
+    vec_push(benches, n1);
+
+    var n2 = bench_new("vim_search_utf8");
+    bench_run(n2, &b_search_utf8, 10000);
+    vec_push(benches, n2);
 
     bench_report_all(benches);
     return 0;

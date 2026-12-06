@@ -4,6 +4,195 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [1.2.1] — 2026-12-05
+
+The P(-1) sweep before the 1.3.0 band: a probe-driven security review of all
+five engines ([audit](docs/audit/2026-12-05-audit.md)), the fixes that change
+no answer, the 1.2.0 single-pass search ported to vim, and a required-literal
+prefilter that takes the 2026-11-03 fixture's `line.*005` from 1.4 s to 60 ms.
+The resolved kriya issues moved to `docs/development/issues/archive/`. The
+decisions are in
+[ADR 0014](docs/adr/0014-hardening-budgets-nesting-compile-scratch-literals.md).
+
+It is a patch: no entry point, error code, opcode or header offset changes,
+and every answer on valid input is unchanged except where noted below
+(vim no longer starts a match inside a UTF-8 character). The review's
+answer-changing findings are 1.3.0 scope, by the user's decision (roadmap
+§ 1.3.0).
+
+### Security
+
+- **A step-limited match could run for tens of seconds inside its budget**
+  (HIGH). Three places did unbounded work in one counted step:
+  - bre's and pcre's backreference compare (up to the subject's length);
+  - pcre's recursion-loop check, which walked every open construct.
+
+  A compare now also costs one step per 32 bytes, checked before it runs.
+  pcre keeps the innermost open recursion per group in a register that the
+  MARK tag saves and restores, so the check is O(1).
+
+  | Repro | 1.2.0 | 1.2.1 |
+  |---|---|---|
+  | bre `\(a*\)b.*\1c`, 240 KB | 26.3 s | 22 ms |
+  | pcre `(a*)\1b`, 200 KB | 28.7 s | 99 ms |
+  | pcre `(?<n>b)?a(?P>n)?(?R)?`, 100 KB | 39.6 s | 75 ms |
+
+- **Deeply nested groups crashed re2 and pcre at compile time** (HIGH; the
+  class of Go CVE-2022-24921). `(?:` emits no instruction, so nothing bounded
+  the parser's recursion. About 20,000 levels in re2 and 14,100 in pcre ran
+  the native stack out (SIGSEGV). Nesting is now capped at 1,000 in re2
+  (RE2 / Go) and 250 in pcre (PCRE2), and deeper patterns are refused as
+  `*_E_TOO_LARGE`.
+- **fuzzy normalized a whole subject before checking its length** (HIGH),
+  under `FUZZY_FLAG_UNICODE_NFD`.
+  - A 90 MB subject asked for 2.16 GB and crashed.
+  - A 1 MB subject was refused but kept 60 MB of heap.
+  - Every non-ASCII search kept about 1 KB.
+
+  NFD now runs on process-lifetime buffers and stops at the limit. It is
+  byte-identical to stdlib `str_normalize(_, NFD)`, checked by a fuzz
+  differential.
+- **Unbounded heap growth** (HIGH; the v1.0.9 C2 class).
+  - Every regex compile kept a full-size ~68 KB NFA, failed ones included:
+    a per-keystroke compile grew the heap by that much per key. A compile
+    now keeps 376–808 B for a small pattern, and a failed one keeps nothing.
+  - `niyama_fuzzy_search` allocated 8 bytes per call.
+
+### Fixed
+
+- **vim search was quadratic in the line length.** `niyama_vim_search_at`
+  restarted an anchored Pike run at every byte offset. It is now the 1.2.0
+  single pass. Threads carry the offset their attempt began at, so with `\zs`
+  a search still returns the attempt and group 0 still starts at `\zs`.
+  - `a.*b` over 8,000 `a`: 1.09 ms; 1.2.0 was quadratic.
+  - The fixture's `line.*005`: 6.1 s → 59 ms.
+- **vim could start a match inside a UTF-8 character.** The per-offset loop
+  tried continuation bytes, which decode as U+FFFD and step one byte, so
+  `..$` matched at offset 1 of `€` and `\P{L}` at offset 1 of `é`. Seeds now
+  land on codepoint boundaries, as in re2 since 1.2.0 and as vim itself does.
+- **Repetition counts wrapped in re2, pcre and vim.**
+  `a{18446744073709551617}` compiled as `a{1}`, and `(?C18446744073709551617)`
+  as callout 1. Counts saturate, so these are refused.
+- **Unchecked allocations.**
+  - vim and pcre compile stored through an unchecked NFA `alloc()`.
+  - vim's lazy init filled buffers before checking them.
+  - The shared `_nfa_init` slot was never checked.
+  - fuzzy compile returned a handle after its lazy init failed.
+
+  Each now reports `*_E_TOO_LARGE` (fuzzy: `PATTERN_TOO_LONG`).
+- **vim `last_error` stayed stale** when a top-level `\|` met a full program.
+- **bre `last_error` / `last_step_count` leaked across calls** on the early
+  returns (no NFA, a bad `from` / `len`).
+- **Docs:**
+  - `docs/api/README.md` listed the vim mode numbers in reverse.
+  - ADR 0010 froze vim opcodes as 0–14; 15 and 16 have existed since
+    v1.0.9.
+
+### Changed
+
+- **Required-literal prefilter** (bre, re2, vim). At compile time a pass
+  finds the CHAR runs every match must contain: those no forward jump
+  passes over. A Pike search or match answers -1 at once when its subject
+  lacks one.
+  - The run at the program's start is left to the first-byte skip.
+  - bre's backreference matcher and pcre are not prefiltered.
+- **A compile builds in scratch and publishes a right-sized NFA**
+  (`_nfa_publish`). Header layout and offsets are unchanged; readers already
+  used the header's offsets.
+- **The Pike matchers fold their consuming opcodes into one copy-and-add
+  site**, and skip the save copy when the target already has a thread.
+- **Refactors.**
+  - The bracket parsers' range test is one shared `_nfa_range_dash`
+    (it was 9 copies).
+  - Dead code removed: vim's BOUNDARY / NBOUNDARY matcher arms (nothing
+    emits them since v1.0.9), an unused parameter in three engines, and a
+    dead name scan in pcre.
+  - Stale comments rewritten.
+- **`dist/niyama.deps` lists 3 stdlib leaves, not 4** (`alloc string
+  unicode`): fuzzy no longer calls `str_*`, so `cyrius distlib`'s
+  compile-verify drops `str`. `dist/` regenerated (9,072 lines).
+- **`cyrius audit` can gate.** Lint warnings 21 → 0 and undocumented
+  public functions 150 → 0. Long bench literals are built at runtime,
+  byte-identical.
+
+### Deferred
+
+To **1.3.0**, a minor with an ADR, by the user's decision. These change
+answers on valid patterns or refuse patterns that compile today. Each has a
+repro in the audit and a roadmap § 1.3.0 slot:
+- group spans that survive a failed match / search (all four regex engines);
+- unsupported escapes that compile as literals (re2 `^/admin\z` matches
+  `/adminz`) — reject them;
+- flavor bugs:
+  - vim: very-magic operators, anchors inside groups, `\ze` / `\zs`
+    spans, `\{-,m}`, Unicode `\<` `\>`, multibyte brackets;
+  - re2: nullable-star extents;
+  - pcre: `(?(N)` on an open group, `(?i)` backreferences, self-referencing
+    backreferences;
+  - bre: backslash inside `[...]`, `[[.a.]]`;
+- strictness: invalid class ranges, open counts over 1,000, vim's plain `}`
+  brace closer, `a**`.
+
+### Tests / fuzz
+
+- `cyrius test`: **1,031 → 1,157** assertions, all green.
+  - Every suite gains an `*-alloc-exhaustion` group: `ALLOC_MAX` caps the
+    lazy init, then the handle. On 1.2.0 the pcre, vim and fuzzy groups
+    crash.
+  - Each regex engine gains `*-hardening`: count saturation, the nesting
+    caps, the step-charging and recursion repros sized so a regression
+    hangs, and heap kept per compile.
+  - bre, re2 and vim gain `*-required-literals`.
+  - vim gains `vim-single-pass-search` and `vim-compile-errors`.
+  - `tests/niyama.tcyr` asserts the CHAR / SAVE opcode parity the literal
+    analysis relies on.
+- `cyrius fuzz`: **1723 → 1727**.
+  - `fuzz/vim.fcyr` runs the single pass against 1.2.0's per-offset loop
+    in all four modes, with multibyte and invalid bytes.
+  - `fuzz/fuzzy.fcyr` checks `_fuzzy_nfd` against `str_normalize` over 400
+    strings; with the reorder removed, 84 differ.
+- Scratch differentials against the 1.2.0 engines, run once, comparing
+  offsets and all ten groups:
+  - vim: 214,565 cases;
+  - re2: 153,531, both modes;
+  - bre: 300,000.
+
+  No mismatch beyond vim's mid-codepoint starts.
+- **Downstream**, scratch copies built against each dist, with identical
+  results on 1.2.0 and 1.2.1:
+  - cyim: 26 test files, 1,521 assertions.
+  - kriya: 4 test files, 1,166 assertions; its `grep` / `nl` / `find`
+    smokes, 360 / 136 / 536.
+
+  kriya's own `grep -c` over the fixture: `line.*005` 1,593 → 135 ms,
+  `[0-9][0-9]5 of` 1,064 → 165 ms.
+
+### Bench
+
+Same-boot, 5 interleaved rounds, medians of `avg`
+([`docs/benchmarks.md`](docs/benchmarks.md) § v1.2.1), 64 rows:
+- Median −1.5%, worst +4.6% (`bre_search_literal_miss`, 11 ns).
+- Compiles: bre and vim −27% .. −41%, pcre −5% .. −11%.
+- vim search: −41% .. −55%.
+- `*_search_long_line_8k` and re2's DoS rows: −98.5% .. −99%.
+- **`grep -c` over 300,000 lines** (the issue's fixture):
+
+  | Pattern | bre | re2 | vim | GNU grep 3.12 |
+  |---|---|---|---|---|
+  | `line.*005` | 1,374 → 62 ms | 1,489 → 60 ms | 6,095 → 59 ms | 40 ms |
+  | `[0-9][0-9]5 of` | 881 → 89 ms | 962 → 91 ms | 3,005 → 88 ms | 14 ms |
+  | `fixture` | 202 → 198 ms | 209 → 206 ms | 1,367 → 201 ms | 10 ms |
+
+- DCE smoke binary 328,968 B, unchanged.
+
+### ABI summary
+
+- No change. Opcodes: bre 0–16, re2 0–19, pcre 0–30, vim 0–16 (15 and 16
+  since v1.0.9; the 1.2.0 entry's "vim 0–14" was wrong). Error codes and
+  entry points: unchanged. Header layouts: unchanged. The required-literal
+  block follows the existing regions and is located from the header's own
+  offsets.
+
 ## [1.2.0] — 2026-12-05
 
 Repairs the five gaps kriya filed against `niyama_bre` / `niyama_re2` on

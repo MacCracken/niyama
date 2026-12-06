@@ -5,6 +5,41 @@
 
 ## Version
 
+**1.2.1** — the P(-1) sweep before the 1.3.0 band, cut 2026-12-05
+([audit](../audit/2026-12-05-audit.md),
+[ADR 0014](../adr/0014-hardening-budgets-nesting-compile-scratch-literals.md);
+the user tags it). A patch: no surface or header change, no answer change
+except vim no longer starting a match inside a UTF-8 character.
+- **Hardening:**
+  - backreference compares are charged per 32 bytes (bre, pcre);
+  - pcre's recursion-loop check is O(1);
+  - group nesting is capped (re2 1,000, pcre 250);
+  - counts saturate (re2, pcre, vim);
+  - every allocation is checked.
+
+  The audit's DoS repros went from 26–40 s to under 0.1 s.
+- **Memory:**
+  - a compile keeps a right-sized NFA (376–808 B for a small pattern, was
+    ~68 KB) and a failed one keeps nothing;
+  - fuzzy NFD runs on fixed buffers (a 90 MB subject crashed; ~1 KB was
+    kept per non-ASCII search);
+  - fuzzy search no longer allocates.
+- **vim single-pass search** (quadratic before) with codepoint-boundary
+  seeds.
+- **Required-literal prefilter** in the Pike engines: the 300,000-line
+  fixture's `line.*005` 1.4 s → 60 ms (GNU grep 40 ms).
+- **Gates:** tests 1,031 → 1,157, fuzz 1723 → 1727, lint 21 → 0 warnings,
+  undocumented functions 150 → 0. Bench: 64 rows, median −1.5%, worst
+  +4.6%.
+- **Downstream:** cyim (1,521 assertions) and kriya (1,166 assertions plus
+  its grep / nl / find smokes) are unchanged on the new dist. kriya's own
+  `grep -c 'line.*005'` over the fixture: 1,593 → 135 ms.
+- **Deferred by the user to 1.3.0:** the review's answer-changing fixes
+  (roadmap § 1.3.0).
+- The resolved kriya issues moved to `issues/archive/`.
+
+See CHANGELOG § 1.2.1.
+
 **1.2.0** — kriya's five bre / re2 issues repaired, cut 2026-12-05
 ([ADR 0013](../adr/0013-bre-gnu-operators-backrefs-leftmost-longest.md);
 the user tags it). A minor, not a patch: it adds surface and changes bre
@@ -260,19 +295,16 @@ release-tag dust through the v0.8.0 → v0.9.0 → v1.0 sequence.
     0-byte-truncation bug they worked around was fixed in cyrius 6.0.2, and
     on 6.6.x every `build` / `test` / `bench` / `fuzz` / `distlib` /
     `audit` run rewrites a stub lock anyway.
-- **`cyrius audit` runs but exits 1.** On 6.7.18 (unchanged from 6.7.5) its default mode sweeps
-  fmt, lint, docs, tests and bench over `src/`, `tests/` and `fuzz/`. Any
-  lint warning or any undocumented public function sets exit code 1, and
-  niyama has two blockers:
-  - **Lint:** 21 warnings (9 in `src/`, 11 in `tests/`, 1 in `fuzz/`);
-    16 are over-long lines and 5 are consecutive blank lines. (1.1.0's
-    matcher rewrite removed two of `src/pcre.cyr`'s over-long lines.)
-  - **Docs:** 150 undocumented public fns. It counted 141 under 6.6.2
-    because cyrdoc used to stop reading a file at 64 KB, and
-    `src/pcre.cyr` is now ~110 KB.
-
-  fmt has been clean since 1.0.11 and gates CI since 1.1.0; lint runs in
-  CI as an advisory step. Tracked in `roadmap.md` § Maintenance.
+- **`cyrius audit` exits 0 since 1.2.1.** Its default mode sweeps fmt,
+  lint, docs, tests and bench over `src/`, `tests/` and `fuzz/`. Any lint
+  warning or undocumented public function sets exit code 1.
+  - Through 1.2.0 there were 21 warnings (16 over-long lines, 5 blank-line
+    runs) and 150 undocumented functions.
+  - 1.2.1 cleared both: every function carries a doc comment, and long
+    bench literals are built at runtime, byte-identical.
+  - fmt has been clean since 1.0.11 and gates CI since 1.1.0.
+  - CI's lint step is still advisory and `src/` only. `cyrius lint` exits 0
+    on warnings, so a gate has to read its count (roadmap § Maintenance).
 - **CI installs the toolchain through cyrius's `install.sh`** (1.1.0),
   fetched from the pinned tag, which refuses a tarball whose published
   checksum is missing or wrong. Replayed on a fresh `HOME` against 6.7.5:
@@ -306,10 +338,12 @@ release-tag dust through the v0.8.0 → v0.9.0 → v1.0 sequence.
 - **`src/nfa_edit.cyr`** — shared NFA-blob edit primitives (v1.0.10).
   `_nfa_shift_right`, `_nfa_patch_arg1/2`, `_nfa_shift_targets_one`,
   `_nfa_tmpl_save`, `_nfa_tmpl_reloc`, `_nfa_zero_class`,
-  `_nfa_lit_byte`. Takes `instr_base` explicitly rather than reading an
-  engine global, which is what makes sharing possible. **Must come first**
-  in `[lib] modules` and in every test/fuzz/bench include list — Cyrius is
-  single-pass. ~188 lines.
+  `_nfa_lit_byte`; since 1.2.1 also `_nfa_publish` (the right-sized copy of
+  a compiled program), `_nfa_range_dash`, and the required-literal analysis
+  and check (`_nfa_find_lits`, `_nfa_lits_ok`). Takes `instr_base` explicitly
+  rather than reading an engine global, which is what makes sharing
+  possible. **Must come first** in `[lib] modules` and in every
+  test/fuzz/bench include list — Cyrius is single-pass. ~350 lines.
 - **`src/posix_classes.cyr`** — shared POSIX bracket-class fillers
   + name recognizer (v0.7.0). vim folded onto this module at v0.8.0.
 - **`src/unicode_props.cyr`** — shared `\p{NAME}` / `\P{NAME}`
@@ -333,10 +367,11 @@ release-tag dust through the v0.8.0 → v0.9.0 → v1.0 sequence.
   explicit heap backtrack stack, with empty-iteration and recursion-loop
   rules, from v1.1.0 — ADR 0012).
 - **`src/fuzzy.cyr`** — Levenshtein edit-distance engine (M3.5,
-  +Unicode NFD + exact-start recovery from v0.8.0).
+  +Unicode NFD + exact-start recovery from v0.8.0; NFD on fixed buffers,
+  byte-identical to stdlib `str_normalize`, from v1.2.1).
 - **`src/vim.cyr`** — vim/cyim flavor engine (M4, +`\p{L}` +
-  multi-byte literals + posix_classes refactor from v0.8.0). Pike
-  NFA, codepoint-stepped matcher loop.
+  multi-byte literals + posix_classes refactor from v0.8.0; single-pass
+  search from v1.2.1). Pike NFA, codepoint-stepped matcher loop.
 
 ## Engines shipped
 
@@ -346,7 +381,7 @@ release-tag dust through the v0.8.0 → v0.9.0 → v1.0 sequence.
 | **re2** | ✅ v0.8.0 (M2 + M4.5 complete) | `niyama_re2_*` | Pike NFA, codepoint-stepped | ERE + linear-time guarantee at API (per ADR 0003). v0.7.0: named captures, inline flags, strict `^/$/.` defaults. v0.8.0: `\p{L}` Unicode props, multi-byte literal patterns, `(?i)` Unicode case-fold (ADR 0008). v1.2.0: single-pass search (the guarantee now holds for search too), `RE2_FLAG_LONGEST` (ADR 0013). |
 | **pcre** | ✅ v0.8.0 (M3 + M4.5 complete) | `niyama_pcre_*` | Backtracking | Perl-compat (per ADR 0004). Step-limit bound; explicit heap backtrack stack since v1.1.0 (ADR 0012). v0.7.0: POSIX classes, inline flags, `\K`, branch-reset, conditional, callouts. v0.8.0: `\p{L}`, `(?i)` Unicode, fixed-width lookbehind, recursion `(?R)` / `(?P>NAME)` (ADR 0008). |
 | **fuzzy** | ✅ v0.8.0 (M3.5 + M4.5 complete) | `niyama_fuzzy_*` | Levenshtein DP | Edit-distance, three match modes (per ADR 0005). v0.8.0: `FUZZY_FLAG_UNICODE_NFD`, exact start-position recovery via reverse-DP. |
-| **vim** | ✅ v0.8.0 (M4 + M4.5 complete) | `niyama_vim_*` | Pike NFA, codepoint-stepped | vim/cyim flavor, 4 magicness modes (per ADR 0006). v0.8.0: `\p{L}` Unicode props, multi-byte literal patterns, POSIX-class code folded onto `src/posix_classes.cyr`. |
+| **vim** | ✅ v0.8.0 (M4 + M4.5 complete) | `niyama_vim_*` | Pike NFA, codepoint-stepped | vim/cyim flavor, 4 magicness modes (per ADR 0006). v0.8.0: `\p{L}` Unicode props, multi-byte literal patterns, POSIX-class code folded onto `src/posix_classes.cyr`. v1.2.1: single-pass search, codepoint-boundary seeds (ADR 0014). |
 
 ## Engine-selection guidance for consumers
 
@@ -406,16 +441,23 @@ Per ADR 0010 (Surface freeze) + the v0.9.0 review remainders:
   empty iteration match empty (XBD 9.3.6 forbids it), which can change an
   extent for a backreference to a group repeated with a nullable body.
   Roadmap § Maintenance; ADR 0013 § Consequences.
-- **vim's search restarts per start offset** — quadratic in line length,
-  as bre/re2 were through 1.1.0. Roadmap § Maintenance.
+- **bre's backreference budget is per call** (ADR 0013), shared by every
+  start offset. A linear-time pattern can run out on a very long subject:
+  `\([0-9]\)\1` over 400,000 `a` + `77` answers -1 with `BRE_E_STEP_LIMIT`.
+  It fails closed and says so; raise it with `niyama_bre_set_step_limit`.
+- **The review's answer-changing findings are open until 1.3.0**: stale
+  group spans after a failed call, unsupported escapes read as literals,
+  the flavor bugs and the strictness gaps in roadmap § 1.3.0 and the 1.2.1
+  audit.
 
 ## Fold-ready artifact
 
 - `dist/niyama.deps` — sidecar emitted by `cyrius distlib` from 6.6.0
   (v1.0.8) for downstream `cyrius deps`, checked in alongside the bundle.
-  Since v1.0.13 (cyrius 6.6.18) it lists only the 4 leaves the
-  compile-verify proves the bundle needs (`unicode alloc string str`); it
-  listed all 9 declared leaves before.
+  Since v1.0.13 (cyrius 6.6.18) it lists only the leaves the
+  compile-verify proves the bundle needs: 4 (`unicode alloc string str`)
+  through 1.2.0, 3 (`alloc string unicode`) since 1.2.1, when fuzzy
+  stopped calling `str_*`. It listed all 9 declared leaves before.
 - **Requires block (v1.0.13).** The bundle opens with a compile-verified
   `include "lib/…"` per sidecar leaf, so `include "dist/niyama.cyr"` alone
   compiles. `tests/niyama_raw_include.tcyr` pins it; CI builds that file
@@ -427,11 +469,12 @@ Per ADR 0010 (Surface freeze) + the v0.9.0 review remainders:
   is unchanged. v0.8.0 prepends both
   shared modules (`src/posix_classes.cyr` then `src/unicode_props.cyr`)
   ahead of the five engine modules. Consumers also need stdlib
-  `lib/str.cyr` and `lib/unicode/{categories,casefold,normalize}.cyr`.
+  `lib/unicode/{categories,casefold,normalize}.cyr` (and, through 1.2.0,
+  `lib/str.cyr`).
   ADR 0010 locks its public symbol set.
 - **Fold copy.** cyrius 6.7.18 vendors niyama **1.1.0** as
   `lib/niyama.cyr`, body byte-identical to 1.1.0's `dist/` (checked at
-  1.2.0). 1.2.0 reaches it on cyrius's next refold from the tag.
+  1.2.0). 1.2.0 and 1.2.1 reach it on cyrius's next refold from the tag.
 - **The fold is never checked for agnos.** cyrius's folds-parity gate
   skips niyama on Linux: its preamble lacks `lib/unicode`, so the fold's
   `str_normalize(…, NFD)` fails with `undefined variable 'NFD'`. That is a
@@ -441,23 +484,27 @@ Per ADR 0010 (Surface freeze) + the v0.9.0 review remainders:
 
 - `tests/niyama_raw_include.tcyr` — raw-include check of the bundle (3
   assertions, v1.0.13).
-- `tests/niyama.tcyr` — **cross-engine invariants** (34 assertions,
+- `tests/niyama.tcyr` — **cross-engine invariants** (40 assertions,
   was a 2-assertion scaffold). Pins the assumptions no single-engine suite
   can see: every engine's `OP_JMP`/`OP_SPLIT` must equal `NFA_OP_JMP`/
   `NFA_OP_SPLIT` (the shared relocation code identifies branches by those
   numbers, so renumbering an engine would silently emit a corrupt program),
+  and since 1.2.1 the Pike engines' CHAR / SAVE (the literal analysis),
   `MAX_CLASSES == 64` everywhere, and the shared escape decoder and
   blob-edit paths behaving identically across engines.
-- **`tests/bre.tcyr`** — 271 BRE assertions (v1.0.9: +11; v1.2.0: +148 —
+- **`tests/bre.tcyr`** — 292 BRE assertions (v1.0.9: +11; v1.2.0: +148 —
   GNU operators, context rules, alternation, leftmost-longest,
-  backreferences and their step limit, the single-pass search).
-- **`tests/re2.tcyr`** — 238 RE2 assertions (v1.0.9: +24; v1.2.0: +39 —
-  `RE2_FLAG_LONGEST`, the single-pass search, codepoint-boundary seeds).
-- **`tests/pcre.tcyr`** — 293 PCRE assertions (v1.0.9: +19; v1.1.0:
+  backreferences and their step limit, the single-pass search; v1.2.1:
+  +21 — allocation exhaustion, hardening, required literals).
+- **`tests/re2.tcyr`** — 263 RE2 assertions (v1.0.9: +24; v1.2.0: +39 —
+  `RE2_FLAG_LONGEST`, the single-pass search, codepoint-boundary seeds;
+  v1.2.1: +25).
+- **`tests/pcre.tcyr`** — 309 PCRE assertions (v1.0.9: +19; v1.1.0:
   +68 — long subjects, empty iterations, recursion loops, the stack
-  ceiling, no per-call allocation).
-- **`tests/fuzzy.tcyr`** — 70 fuzzy assertions (v1.0.9: +13).
-- **`tests/vim.tcyr`** — 122 vim assertions (v1.0.9: +13).
+  ceiling, no per-call allocation; v1.2.1: +16).
+- **`tests/fuzzy.tcyr`** — 81 fuzzy assertions (v1.0.9: +13; v1.2.1: +11).
+- **`tests/vim.tcyr`** — 169 vim assertions (v1.0.9: +13; v1.2.1: +47 —
+  the single-pass search, `\zs` origins, compile errors, hardening).
 - **`tests/{bre,re2,pcre,fuzzy,vim}.bcyr`** — per-engine bench harnesses.
 - `tests/niyama.bcyr` — scaffold smoke bench (1 row). Repaired at
   v1.0.8; it had never compiled, calling a `bench()` entry point
@@ -465,11 +512,11 @@ Per ADR 0010 (Surface freeze) + the v0.9.0 review remainders:
 - **`fuzz/{bre,re2,pcre,fuzzy,vim}.fcyr`** — per-engine fuzz harnesses.
 
 Aggregate: `cyrius test` reports **8 files (7 `.tcyr` plus the
-`[build].test` entry), 1,031 assertions**, all passing. The history is 661
+`[build].test` entry), 1,157 assertions**, all passing. The history is 661
 at v1.0.8 → 741 at v1.0.9 (the P(-1) regression coverage) → 773 at
 v1.0.10 (the cross-engine invariant suite) → 776 at v1.0.13
 (`tests/niyama_raw_include.tcyr`) → 844 at v1.1.0 (the pcre backtrack
-stack) → 1,031 at v1.2.0 (ADR 0013).
+stack) → 1,031 at v1.2.0 (ADR 0013) → 1,157 at v1.2.1 (the P(-1) sweep).
 
 **Correction (v1.0.12):** v1.0.9 and v1.0.10 recorded 747 and 779. The
 per-file counts above were right; the aggregates also added the
@@ -478,12 +525,14 @@ files, not assertions. When totalling, sum only the lines ending
 `(N total)`.
 
 `cyrius fuzz` runs 6 files, all passing: the 5 per-engine harnesses
-(**1723 assertions**; 1689 from v0.9.0 to v1.0.13, +26 long-subject pcre
-cases at v1.1.0, +8 at v1.2.0) plus the zero-assertion `tests/niyama.fcyr`
-scaffold. CI gates on it since v1.1.0. Since v1.2.0 the bre and re2
-harnesses each run a 600-case differential (the single pass against a
-per-offset run; bre's Pike VM against its backtracker; re2's two modes)
-that asserts only on a mismatch, so it adds coverage, not assertions.
+(**1727 assertions**; 1689 from v0.9.0 to v1.0.13, +26 long-subject pcre
+cases at v1.1.0, +8 at v1.2.0, +4 at v1.2.1) plus the zero-assertion
+`tests/niyama.fcyr` scaffold. CI gates on it since v1.1.0. Since v1.2.0 the
+bre and re2 harnesses each run a 600-case differential (the single pass
+against a per-offset run; bre's Pike VM against its backtracker; re2's two
+modes), and since v1.2.1 vim does too (all four modes) and fuzzy checks its
+NFD against stdlib `str_normalize`. They assert only on a mismatch, so they
+add coverage, not assertions.
 
 Bench history captured in [`../benchmarks.md`](../benchmarks.md).
 Security audit history in [`../audit/`](../audit/).
@@ -524,7 +573,8 @@ at cyrius v5.9.0 (ADR 0011). Going forward:
    `lib/niyama.cyr` on its next refold.
 2. **v1.x minors** — additive surface or changed answers a consumer needs,
    each with an ADR (1.1.0: ADR 0012; 1.2.0: ADR 0013); cyrius re-vendors
-   from the tag the same way.
+   from the tag the same way. **1.3.0** is the 1.2.1 review's
+   answer-changing fixes (roadmap § 1.3.0).
 3. **Post-fold extensions** — additive-only, with no niyama-side
    consumer. The pinned candidates are vim backref (ADR 0009), fuzzy
    `_search_at`, long Unicode property names and full `(?i)` case

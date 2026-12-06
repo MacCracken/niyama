@@ -70,3 +70,7 @@ documents the consumer-visible side of this split.
   prevent the regression where pattern `α` would split into two
   CHAR opcodes that the codepoint-stepped matcher couldn't reunite.
 - v1.0 freeze — locks all five engines as above.
+- 1.2.0 (re2) and 1.2.1 (vim) — a search seeds new starts only on
+  codepoint boundaries. Their per-offset loops also tried offsets inside a
+  UTF-8 sequence, where a continuation byte decodes as U+FFFD and steps one
+  byte, so a match could start mid-character.

@@ -38,24 +38,40 @@ var _input_dos = 0;
 
 # === Compile benches =================================================
 
+# Concatenate two strings into a fresh buffer: keeps a long bench input inside
+# the 120-column lint limit, byte-identical to the one literal it replaced.
+fn _join(a, b) {
+    var la = strlen(a);
+    var lb = strlen(b);
+    var r = alloc(la + lb + 1);
+    memcpy(r, a, la);
+    memcpy(r + la, b, lb);
+    store8(r + la + lb, 0);
+    return r;
+}
+
+# Bench row `pcre_compile_literal`.
 fn b_compile_literal() {
     var nfa = niyama_pcre_compile("foobar");
     if (nfa == 0) { return 0 - 1; }
     return 0;
 }
 
+# Bench row `pcre_compile_email`.
 fn b_compile_email() {
     var nfa = niyama_pcre_compile("[a-z]+@[a-z]+\\.[a-z]+");
     if (nfa == 0) { return 0 - 1; }
     return 0;
 }
 
+# Bench row `pcre_compile_backref`.
 fn b_compile_backref() {
     var nfa = niyama_pcre_compile("(\\w+) \\1");
     if (nfa == 0) { return 0 - 1; }
     return 0;
 }
 
+# Bench row `pcre_compile_lookahead`.
 fn b_compile_lookahead() {
     var nfa = niyama_pcre_compile("foo(?=bar)");
     if (nfa == 0) { return 0 - 1; }
@@ -64,36 +80,44 @@ fn b_compile_lookahead() {
 
 # === Search benches ==================================================
 
+# Bench row `pcre_search_literal`.
 fn b_search_literal() {
     return niyama_pcre_search(_nfa_literal, _input_long);
 }
 
+# Bench row `pcre_search_alt`.
 fn b_search_alt() {
     return niyama_pcre_search(_nfa_alt, _input_long);
 }
 
+# Bench row `pcre_search_email`.
 fn b_search_email() {
     return niyama_pcre_search(_nfa_email, _input_email);
 }
 
 # === PCRE-specific feature benches ===================================
 
+# Bench row `pcre_backref`.
 fn b_backref() {
     return niyama_pcre_match(_nfa_backref, _input_backref);
 }
 
+# Bench row `pcre_lookahead`.
 fn b_lookahead() {
     return niyama_pcre_search(_nfa_lookahead, _input_long);
 }
 
+# Bench row `pcre_neg_lookahead`.
 fn b_neg_lookahead() {
     return niyama_pcre_search(_nfa_neg_lookahead, _input_long);
 }
 
+# Bench row `pcre_atomic`.
 fn b_atomic() {
     return niyama_pcre_match(_nfa_atomic, "aaaaaaaaaaaaab");
 }
 
+# Bench row `pcre_named_captures`.
 fn b_named() {
     return niyama_pcre_match(_nfa_named, "alice@example.com");
 }
@@ -102,10 +126,12 @@ fn b_named() {
 # `(a+)+b` against 30 'a's — would explore ~2^30 paths in an unbounded
 # matcher. With step_limit=50000 the matcher bails out fast.
 
+# Bench row `pcre_dos_bounded (step_limit=50k)`.
 fn b_dos_bounded() {
     return niyama_pcre_match(_nfa_dos, _input_dos);
 }
 
+# `n` 'a' bytes into `buf`, NUL-terminated.
 fn fill_a(buf, n) {
     var i = 0;
     while (i < n) {
@@ -116,6 +142,7 @@ fn fill_a(buf, n) {
     return 0;
 }
 
+# Build the fixtures, run every bench row and print the report.
 fn main() {
     alloc_init();
 
@@ -130,7 +157,11 @@ fn main() {
     _nfa_dos           = niyama_pcre_compile("(a+)+b");
 
     _input_short  = "needle in here";
-    _input_long   = "lorem ipsum dolor sit amet, consectetur adipiscing elit, sed do eiusmod tempor incididunt ut labore et dolore magna aliqua. needle alice42 cat dog fish in the middle. user@example.com sits at the end of this corpus.";
+    _input_long   = _join(
+      _join(
+        "lorem ipsum dolor sit amet, consectetur adipiscing elit, sed do eiusmod ",
+        "tempor incididunt ut labore et dolore magna aliqua. needle alice42 cat "),
+      "dog fish in the middle. user@example.com sits at the end of this corpus.");
     _input_email  = "send mail to user@example.com please";
     _input_backref = "hello hello world";
     _input_dos = alloc(64);

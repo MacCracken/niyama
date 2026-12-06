@@ -15,18 +15,22 @@ include "src/posix_classes.cyr"
 include "src/unicode_props.cyr"
 include "src/pcre.cyr"
 
+# Compile `pat` and match it at the start of the subject; -1 when it does
+# not compile.
 fn t_match(pat, input) {
     var nfa = niyama_pcre_compile(pat);
     if (nfa == 0) { return 0 - 1; }
     return niyama_pcre_match(nfa, input);
 }
 
+# Compile `pat` and search the subject; -1 when it does not compile.
 fn t_search(pat, input) {
     var nfa = niyama_pcre_compile(pat);
     if (nfa == 0) { return 0 - 1; }
     return niyama_pcre_search(nfa, input);
 }
 
+# The error code compiling `pat` gives, or 0 when it compiles.
 fn t_err(pat) {
     var nfa = niyama_pcre_compile(pat);
     if (nfa != 0) { return 0; }
@@ -46,8 +50,25 @@ fn t_rep(n, c, tail) {
     return b;
 }
 
+# Run every test group; the exit code is the failure count.
 fn main() {
     alloc_init();
+
+    # === 1.2.1 — heap exhaustion is an error, not a NULL-page write ====
+    # ALLOC_MAX caps one alloc() (lib/alloc.cyr). This group must run before
+    # anything else touches the engine: the first cap refuses its lazy init.
+    test_group("pcre-alloc-exhaustion");
+    var cap_saved = ALLOC_MAX;
+    ALLOC_MAX = 64;
+    assert_eq(niyama_pcre_compile("a"), 0, "refused lazy init: no handle");
+    assert_eq(niyama_pcre_last_error(), PCRE_E_TOO_LARGE, "... and says so");
+    ALLOC_MAX = cap_saved;
+    assert_neq(niyama_pcre_compile("a"), 0, "the next compile retries the init");
+    ALLOC_MAX = 128;
+    assert_eq(niyama_pcre_compile("a"), 0, "refused handle alloc: no handle");
+    assert_eq(niyama_pcre_last_error(), PCRE_E_TOO_LARGE, "... and says so");
+    ALLOC_MAX = cap_saved;
+    assert_neq(niyama_pcre_compile("a"), 0, "uncapped again");
 
     # === Basics — ERE parity =========================================
     test_group("pcre-basics");
@@ -364,7 +385,8 @@ fn main() {
     # Variable-width body rejected at compile.
     assert_eq(t_err("(?<=foo|bar)baz"),     PCRE_E_LOOKBEHIND_VARWIDTH, "alternation in lookbehind → VARWIDTH");
     assert_eq(t_err("(?<=fo+)bar"),         PCRE_E_LOOKBEHIND_VARWIDTH, "quantifier in lookbehind → VARWIDTH");
-    assert_eq(t_err("(?<=\\p{L})x"),        PCRE_E_LOOKBEHIND_VARWIDTH, "\\p{L} in lookbehind (variable utf8) → VARWIDTH");
+    assert_eq(t_err("(?<=\\p{L})x"), PCRE_E_LOOKBEHIND_VARWIDTH,
+      "\\p{L} in lookbehind (variable utf8) → VARWIDTH");
 
     # === Recursion (v0.8.0) ==========================================
     test_group("pcre-recursion");
@@ -463,7 +485,6 @@ fn main() {
     # 10 named groups → MAX_NAMES=9 path; capture cap fires first → SYNTAX.
     assert_eq(t_err("(?<a>x)(?<b>x)(?<c>x)(?<d>x)(?<e>x)(?<f>x)(?<g>x)(?<h>x)(?<i>x)(?<j>x)"),
       PCRE_E_SYNTAX, "10 named groups exceeds capture_idx cap");
-
 
     # === v1.0.9 P(-1) regressions =====================================
     test_group("pcre-v109-brace-nesting");
@@ -652,6 +673,50 @@ fn main() {
         na_i = na_i + 1;
     }
     assert_eq(alloc_used() - na_before, 0, "50 more searches allocate 0 bytes");
+
+    # === 1.2.1 — hardening ===========================================
+    test_group("pcre-hardening");
+    assert_eq(t_err("a{18446744073709551617}"), PCRE_E_TOO_LARGE, "huge count refused");
+    assert_eq(t_err("a{0,18446744073709551618}b"), PCRE_E_TOO_LARGE, "huge max refused");
+    assert_eq(t_err("(?C18446744073709551617)"), PCRE_E_SYNTAX, "huge callout number refused");
+    # Group nesting is capped at 250 (PCRE2's default); ~14,100 overflowed.
+    var deep = alloc(64010);
+    var di = 0;
+    while (di < 16000) {
+        store8(deep + di * 3, 40);
+        store8(deep + di * 3 + 1, 63);
+        store8(deep + di * 3 + 2, 58);
+        di = di + 1;
+    }
+    store8(deep + 48000, 97);
+    di = 0;
+    while (di < 16000) { store8(deep + 48001 + di, 41); di = di + 1; }
+    store8(deep + 64001, 0);
+    assert_eq(niyama_pcre_compile(deep), 0, "16,000 nested groups refused, not a crash");
+    assert_eq(niyama_pcre_last_error(), PCRE_E_TOO_LARGE, "... as TOO_LARGE");
+    var d250 = deep + 47250;             # the innermost 250 opens
+    store8(deep + 48251, 0);             # ... and 250 closes
+    assert_neq(niyama_pcre_compile(d250), 0, "250 nested groups compile");
+    # A backreference compare is charged per 32 bytes: `(a*)\1b` over 60,000
+    # 'a' used to spend seconds inside the step limit. A regression is a hang.
+    var bs = alloc(60001);
+    var bi = 0;
+    while (bi < 60000) { store8(bs + bi, 97); bi = bi + 1; }
+    store8(bs + 60000, 0);
+    assert_eq(niyama_pcre_search(niyama_pcre_compile("(a*)\\1b"), bs), 0 - 1, "(a*)\\1b over 60k a gives up");
+    assert(niyama_pcre_last_step_count() > 1000000, "... on the step limit");
+    # The recursion-loop check is O(1): it walked the open-group chain on
+    # every recursion (O(depth) a step, 1.9 s at 30,000).
+    var rs = alloc(30002);
+    bi = 0;
+    while (bi < 30000) { store8(rs + bi, 97); bi = bi + 1; }
+    store8(rs + 30000, 99);
+    store8(rs + 30001, 0);
+    assert_eq(niyama_pcre_match(niyama_pcre_compile("(?<n>b)?a(?P>n)?(?R)?"), rs), 1, "deep (?R) chain, one pass");
+    var hu = alloc_used();
+    var hi = 0;
+    while (hi < 100) { niyama_pcre_compile("([a-z]{2})foo"); hi = hi + 1; }
+    assert(alloc_used() - hu < 100 * 2048, "100 compiles keep < 2 KB each");
 
     return assert_summary();
 }

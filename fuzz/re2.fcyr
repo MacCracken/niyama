@@ -21,6 +21,8 @@ include "src/unicode_props.cyr"
 include "src/re2.cyr"
 
 var _rng_state = 0xCAFEBABE;
+# xorshift32 step: the next pseudo-random value. The fixed seed keeps every
+# run reproducible.
 fn rng() {
     var x = _rng_state;
     x = x ^ (x << 13);
@@ -51,6 +53,7 @@ fn gen_pat(buf, n) {
     return 0;
 }
 
+# A random `n`-byte subject into `buf`, NUL-terminated.
 fn gen_input(buf, n) {
     var i = 0;
     while (i < n) {
@@ -64,6 +67,8 @@ fn gen_input(buf, n) {
     return 0;
 }
 
+# Compile one random pattern: a refusal must carry an error code, and a
+# handle must search without crashing.
 fn fuzz_one(pat_buf, in_buf) {
     var nfa = niyama_re2_compile(pat_buf);
     if (nfa == 0) {
@@ -200,6 +205,7 @@ fn diff_one(pat, s) {
     return 0;
 }
 
+# Run the sweeps and differentials; the exit code is the failure count.
 fn main() {
     alloc_init();
 
@@ -325,7 +331,13 @@ fn main() {
     assert_eq(niyama_re2_match(nfa2, big_a), 0, "(a*)* no-match terminates");
 
     # a?{30}a{30} — Cox's original demonstration pattern.
-    var nfa3 = niyama_re2_compile("a?a?a?a?a?a?a?a?a?a?a?a?a?a?a?a?a?a?a?a?a?a?a?a?a?a?a?a?a?a?aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+    # a?{30} then a{30}, built so the line stays inside the lint limit.
+    var cox = alloc(91);
+    var ci = 0;
+    while (ci < 30) { store8(cox + ci * 2, 97); store8(cox + ci * 2 + 1, 63); ci = ci + 1; }
+    while (ci < 60) { store8(cox + 30 + ci, 97); ci = ci + 1; }
+    store8(cox + 90, 0);
+    var nfa3 = niyama_re2_compile(cox);
     assert_neq(nfa3, 0, "Cox-pathological compiles");
     var input_30a = alloc(64);
     fill_a(input_30a, 30);

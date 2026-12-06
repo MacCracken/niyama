@@ -1,8 +1,8 @@
-# Repro for docs/development/issues/2026-11-03-niyama-search-quadratic-in-line-length.md, filed by kriya.
+# Repro for docs/development/issues/archive/2026-11-03-niyama-search-quadratic-in-line-length.md, filed by kriya.
 # Measured against niyama 1.1.0 (8df7fb3; the same code cyrius 6.7.18 folds). `a.*b` over n 'a's
 # (no match): each doubling of n quadruples the time, for bre AND re2. x86_64 Linux (raw
 # clock_gettime, since niyama does not vendor chrono). From the niyama repo root:
-#   cyrius build docs/development/issues/repros/2026-11-03-niyama-search-quadratic.cyr /tmp/nq && /tmp/nq
+#   cyrius build docs/development/issues/archive/repros/2026-11-03-niyama-search-quadratic.cyr /tmp/nq && /tmp/nq
 include "lib/string.cyr"
 include "lib/fmt.cyr"
 include "lib/alloc.cyr"

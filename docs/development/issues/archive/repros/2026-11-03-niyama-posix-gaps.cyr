@@ -4,7 +4,7 @@
 #         2026-11-03-niyama-bre-posix-literal-star-and-group-anchor.md,
 #         2026-11-03-niyama-bre-backreferences-have-a-consumer.md
 # Measured against niyama 1.1.0 (8df7fb3; the same code cyrius 6.7.18 folds). From the niyama repo root:
-#   cyrius build docs/development/issues/repros/2026-11-03-niyama-posix-gaps.cyr /tmp/ny && /tmp/ny
+#   cyrius build docs/development/issues/archive/repros/2026-11-03-niyama-posix-gaps.cyr /tmp/ny && /tmp/ny
 # Each line prints the engine, pattern, subject, and either the compile error code or the match extent.
 include "lib/string.cyr"
 include "lib/fmt.cyr"

@@ -32,3 +32,4 @@ Decisions about niyama — what we chose, the context, and the consequences we a
 - [0011 — Fold readiness and post-v1.0 fold trigger](0011-fold-readiness-and-trigger.md)
 - [0012 — pcre keeps its backtrack state on an explicit heap stack](0012-pcre-explicit-backtrack-stack.md)
 - [0013 — bre takes GNU operators and backreferences; bre and re2 match leftmost-longest in one pass](0013-bre-gnu-operators-backrefs-leftmost-longest.md)
+- [0014 — 1.2.1 hardening: honest step budgets, a nesting ceiling, right-sized NFAs and a required-literal prefilter](0014-hardening-budgets-nesting-compile-scratch-literals.md)

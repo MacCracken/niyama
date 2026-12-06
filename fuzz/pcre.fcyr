@@ -22,6 +22,8 @@ include "src/unicode_props.cyr"
 include "src/pcre.cyr"
 
 var _rng_state = 0xDEADBEEF;
+# xorshift32 step: the next pseudo-random value. The fixed seed keeps every
+# run reproducible.
 fn rng() {
     var x = _rng_state;
     x = x ^ (x << 13);
@@ -52,6 +54,7 @@ fn gen_pat(buf, n) {
     return 0;
 }
 
+# A random `n`-byte subject into `buf`, NUL-terminated.
 fn gen_input(buf, n) {
     var i = 0;
     while (i < n) {
@@ -79,6 +82,8 @@ fn gen_input_abc(buf, n) {
     return 0;
 }
 
+# Compile one random pattern: a refusal must carry an error code, and a
+# handle must search without crashing.
 fn fuzz_one(pat_buf, in_buf) {
     var nfa = niyama_pcre_compile(pat_buf);
     if (nfa == 0) {
@@ -91,6 +96,7 @@ fn fuzz_one(pat_buf, in_buf) {
     return 0;
 }
 
+# `n` 'a' bytes into `buf`, NUL-terminated.
 fn fill_a(buf, n) {
     var i = 0;
     while (i < n) {
@@ -101,6 +107,7 @@ fn fill_a(buf, n) {
     return 0;
 }
 
+# Run the sweeps and differentials; the exit code is the failure count.
 fn main() {
     alloc_init();
 

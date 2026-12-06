@@ -767,3 +767,168 @@ them): `\(.\)\1` 915 ms, `\([a-z]*\) \1` 548 ms, `^\(.*\)\1$` 2,432 ms.
 DCE smoke binary **328,936 B → 328,968 B (+32 B)**, all of it the 6.7.18
 stdlib: the A side (1.1.0 source on 6.7.18) is also 328,968 B. The smoke
 entry links no engine.
+
+## v1.2.1 — P(-1): the vim single pass, honest budgets, right-sized NFAs and the required-literal prefilter (same-boot interleaved A/B)
+
+**Date**: 2026-12-05
+**Cyrius**: 6.7.18 (both sides)
+**Host**: Linux 7.3.6-arch1-2 x86_64, clocksource `hpet`
+
+### Method
+
+Two sides on the same pin and the same vendored `lib/`:
+
+- **A** = `5f21e38` (the 1.2.0 release);
+- **B** = the 1.2.1 tree (ADR 0014).
+
+Five interleaved rounds of the full `cyrius bench` (all 6 harnesses, side
+order A B each round), per-row **medians of `avg`**; spread is each side's
+`(max − min) / median` over its 5 runs. B adds 2 vim rows (below).
+
+A first run (same method) put four sub-microsecond rows 4–8% slower:
+- two bre rows paid the literal check's call, and a scan for a literal that
+  follows `^`;
+- pcre reset its 16 recursion registers on every call.
+
+Before the run below, the analysis started skipping a run that sits after a
+leading anchor, the check was skipped when an NFA has no literals, and the
+pcre registers reset only when a recursion had run.
+
+### Result (A → B, all 64 rows)
+
+**64 rows: median −1.5%, mean −18.1%, worst +4.6%** (`bre_search_literal_miss`,
+11 ns of fixed per-call work).
+- **Compiles**: bre and vim −27% to −41%, pcre −5% to −11%. A compile now
+  writes into one scratch NFA and copies out what it used, where it took a
+  fresh ~68 KB `alloc()` each time.
+- **vim search**: −41% to −55%. The single pass, the first-byte skip and the
+  trimmed save slots.
+- **Absent tail literal**: the 8 KB `a.*b` rows (−98.5% / −98.7%) and re2's
+  `(a|a)*b` / `(a*)*b` DoS rows (−99%) stop at the scan: their subject has no
+  `b`.
+- **Literal present**: the remaining search rows, where the literal is there,
+  stay within ±3.3%.
+
+| Bench | 1.2.0 | 1.2.1 | Δ | spread 1.2.0 / 1.2.1 |
+|---|---|---|---|---|
+| `bre_compile_literal` | 1.925 µs | 1.128 µs | -41.4% | 0.7% / 0.7% |
+| `bre_compile_dot_star` | 2.166 µs | 1.537 µs | -29.0% | 2.9% / 4.2% |
+| `bre_compile_quantifier` | 2.274 µs | 1.652 µs | -27.4% | 2.3% / 1.5% |
+| `bre_compile_group` | 2.033 µs | 1.389 µs | -31.7% | 4.4% / 0.9% |
+| `bre_search_literal_hit` | 1.281 µs | 1.264 µs | -1.3% | 1.2% / 5.0% |
+| `bre_search_literal_miss` | 239 ns | 250 ns | +4.6% | 1.7% / 2.8% |
+| `bre_search_dot_star` | 37.466 µs | 38.328 µs | +2.3% | 0.4% / 1.7% |
+| `bre_search_class` | 962 ns | 959 ns | -0.3% | 2.5% / 4.0% |
+| `bre_search_quantifier` | 675 ns | 679 ns | +0.6% | 0.9% / 4.1% |
+| `bre_search_anchored` | 640 ns | 645 ns | +0.8% | 0.8% / 3.1% |
+| `bre_search_group` | 6.867 µs | 6.852 µs | -0.2% | 0.9% / 4.0% |
+| `bre_search_long_line_8k` | 1.021 ms | 14.820 µs | -98.5% | 0.9% / 0.7% |
+| `bre_search_alternation` | 15.558 µs | 15.320 µs | -1.5% | 1.6% / 1.5% |
+| `bre_search_gnu_word` | 10.847 µs | 11.207 µs | +3.3% | 1.2% / 0.7% |
+| `bre_backref_doubled` | 14.916 µs | 14.668 µs | -1.7% | 1.3% / 2.1% |
+| `bre_backref_repeated_word` | 5.030 µs | 5.141 µs | +2.2% | 2.1% / 1.1% |
+| `re2_compile_literal` | 2.524 µs | 2.321 µs | -8.0% | 7.6% / 2.4% |
+| `re2_compile_alt` | 3.127 µs | 3.182 µs | +1.8% | 8.2% / 0.8% |
+| `re2_compile_email` | 3.617 µs | 3.588 µs | -0.8% | 4.8% / 0.8% |
+| `re2_search_literal` | 1.314 µs | 1.307 µs | -0.5% | 1.1% / 1.8% |
+| `re2_search_alt` | 17.361 µs | 17.101 µs | -1.5% | 0.9% / 1.2% |
+| `re2_search_class` | 14.352 µs | 14.152 µs | -1.4% | 1.0% / 0.9% |
+| `re2_search_email` | 3.772 µs | 3.804 µs | +0.8% | 1.5% / 2.0% |
+| `re2_dos_alt_explosion (200a)` | 38.626 µs | 405 ns | -99.0% | 1.4% / 5.2% |
+| `re2_dos_nested_star (200a)` | 29.453 µs | 406 ns | -98.6% | 1.5% / 5.4% |
+| `re2_dos_optional_chain (30a)` | 56.148 µs | 50.944 µs | -9.3% | 0.7% / 1.2% |
+| `re2_search_long_line_8k` | 1.116 ms | 14.656 µs | -98.7% | 1.5% / 3.3% |
+| `re2_search_alt_longest` | 24.339 µs | 23.974 µs | -1.5% | 1.2% / 1.2% |
+| `pcre_compile_literal` | 2.502 µs | 2.243 µs | -10.4% | 2.0% / 2.4% |
+| `pcre_compile_email` | 3.734 µs | 3.551 µs | -4.9% | 0.4% / 2.4% |
+| `pcre_compile_backref` | 3.097 µs | 2.770 µs | -10.6% | 1.0% / 1.0% |
+| `pcre_compile_lookahead` | 2.599 µs | 2.358 µs | -9.3% | 4.2% / 1.4% |
+| `pcre_search_literal` | 9.853 µs | 9.848 µs | -0.1% | 0.8% / 1.2% |
+| `pcre_search_alt` | 21.042 µs | 20.913 µs | -0.6% | 0.7% / 1.3% |
+| `pcre_search_email` | 3.193 µs | 3.218 µs | +0.8% | 1.5% / 1.1% |
+| `pcre_backref` | 461 ns | 465 ns | +0.9% | 2.8% / 1.1% |
+| `pcre_lookahead` | 56.906 µs | 58.368 µs | +2.6% | 0.9% / 1.2% |
+| `pcre_neg_lookahead` | 476 ns | 486 ns | +2.1% | 1.3% / 0.8% |
+| `pcre_atomic` | 908 ns | 884 ns | -2.6% | 1.8% / 1.5% |
+| `pcre_named_captures` | 880 ns | 882 ns | +0.2% | 1.9% / 1.1% |
+| `pcre_dos_bounded (step_limit=50k)` | 964.539 µs | 949.763 µs | -1.5% | 1.5% / 0.4% |
+| `fuzzy_compile_default` | 448 ns | 448 ns | +0.0% | 0.7% / 0.7% |
+| `fuzzy_compile_opts` | 446 ns | 446 ns | +0.0% | 1.8% / 2.2% |
+| `fuzzy_distance_short` | 359 ns | 360 ns | +0.3% | 1.4% / 1.9% |
+| `fuzzy_distance_long` | 1.804 µs | 1.796 µs | -0.4% | 1.4% / 1.9% |
+| `fuzzy_match` | 364 ns | 364 ns | +0.0% | 1.1% / 1.4% |
+| `fuzzy_search_short` | 2.037 µs | 2.022 µs | -0.7% | 1.0% / 1.3% |
+| `fuzzy_search_long_256B` | 20.242 µs | 20.317 µs | +0.4% | 1.1% / 1.4% |
+| `fuzzy_search_prefix` | 1.140 µs | 1.144 µs | +0.4% | 0.8% / 1.0% |
+| `fuzzy_case_insensitive` | 436 ns | 438 ns | +0.5% | 2.3% / 0.5% |
+| `fuzzy_medium_pattern_distance` | 10.963 µs | 10.980 µs | +0.2% | 0.8% / 0.6% |
+| `vim_compile_magic` | 2.077 µs | 1.264 µs | -39.1% | 1.0% / 1.6% |
+| `vim_compile_very_magic` | 2.084 µs | 1.257 µs | -39.7% | 1.3% / 2.0% |
+| `vim_compile_nomagic` | 2.106 µs | 1.264 µs | -40.0% | 2.6% / 1.5% |
+| `vim_compile_very_nomagic` | 2.084 µs | 1.261 µs | -39.5% | 1.8% / 1.7% |
+| `vim_compile_zs_ze` | 2.360 µs | 1.655 µs | -29.9% | 1.2% / 1.0% |
+| `vim_compile_posix` | 2.479 µs | 1.469 µs | -40.7% | 3.2% / 1.0% |
+| `vim_search_magic` | 4.095 µs | 1.907 µs | -53.4% | 1.0% / 1.4% |
+| `vim_search_very_magic` | 4.091 µs | 1.907 µs | -53.4% | 1.4% / 1.5% |
+| `vim_search_nomagic` | 4.090 µs | 1.906 µs | -53.4% | 1.0% / 1.4% |
+| `vim_search_very_nomagic` | 4.090 µs | 1.911 µs | -53.3% | 1.3% / 2.3% |
+| `vim_search_zs_ze` | 1.506 µs | 688 ns | -54.3% | 3.6% / 1.3% |
+| `vim_search_posix` | 1.665 µs | 755 ns | -54.7% | 6.3% / 1.3% |
+| `vim_search_word_bound` | 1.499 µs | 890 ns | -40.6% | 1.5% / 0.6% |
+| `niyama_noop` | 3 ns | 3 ns | +0.0% | 0.0% / 33.3% |
+
+### New rows (B only)
+
+| Bench | 1.2.1 | spread |
+|---|---|---|
+| `vim_search_long_line_8k` | 14.851 µs | 1.1% |
+| `vim_search_utf8` | 3.022 µs | 1.3% |
+
+`vim_search_long_line_8k` is the issue 2026-11-03 row for vim: `a.*b` over
+8,000 `a`. A run per offset made it quadratic in 1.2.0; the 1.2.1 single pass
+measured 1.09 ms before the prefilter, which now ends it at the scan.
+
+### Per-line search over 300,000 lines (the issue's `grep -c` fixture)
+
+The 1.2.0 fixture and harness, extended to vim, built against the 1.2.0 and
+1.2.1 sources on the same pin. The second of two runs per side; the first
+agreed within 2% except for re2's 1.2.0 `line.*005`, at 2,023 ms.
+
+| Pattern | bre 1.2.0 → 1.2.1 | re2 1.2.0 → 1.2.1 | vim 1.2.0 → 1.2.1 | GNU grep 3.12 (issue) |
+|---|---|---|---|---|
+| `line.*005` | 1,374 → **62 ms** | 1,489 → **60 ms** | 6,095 → **59 ms** | 40 ms |
+| `[0-9][0-9]5 of` | 881 → **89 ms** | 962 → **91 ms** | 3,005 → **88 ms** | 14 ms |
+| `fixture` | 202 → 198 ms | 209 → 206 ms | 1,367 → **201 ms** | 10 ms |
+
+Counts are identical on both sides (1,899 / 30,000 / 300,000).
+- `line.*005` and `[0-9][0-9]5 of` skip most lines at the literal scan,
+  for `005` and `5 of`.
+- `fixture` is a leading literal, which the first-byte skip already
+  handled; vim gained the single pass.
+- What remains against GNU grep is the per-thread cost on the lines that do
+  hold the literal (the `fixture` row), which a DFA would address (ADR 0014
+  § Alternatives).
+
+### The audit's repros (one run each)
+
+| Repro | 1.2.0 | 1.2.1 |
+|---|---|---|
+| bre `\(a*\)b.*\1c`, 80,000 a · b · 160,000 a | 26,346 ms | 22 ms |
+| pcre `(a*)\1b`, 200,000 a | 28,691 ms | 99 ms |
+| pcre `(?<n>b)?a(?P>n)?(?R)?`, 100,000 a · c | 39,559 ms | 75 ms |
+
+Same answers on both sides (-1 / step limit; -1; no match).
+
+### Note — heap per compile
+
+`alloc_used()` over 1,000 compiles of a small pattern:
+
+| Engine | 1.2.0 | 1.2.1 |
+|---|---|---|
+| bre | 67,808 B | 384 B |
+| re2 | 68,200 B | 808 B |
+| pcre | 68,200 B | 808 B |
+| vim | 67,800 B | 376 B |
+| a failed vim compile | 67,800 B | 0 B |
+
+DCE smoke binary **328,968 B → 328,968 B**; the smoke entry links no engine.

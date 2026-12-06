@@ -7,7 +7,7 @@
 > consumers) in [`state.md`](state.md). **When an item ships, delete it
 > here**; its CHANGELOG entry is the record.
 >
-> Last swept: 2026-12-05, at v1.2.0.
+> Last swept: 2026-12-05, at v1.2.1.
 
 ## Where niyama is
 
@@ -33,27 +33,6 @@ each kind of change can land:
   run test + fuzz + a same-boot bench A/B against the old pin (method:
   [`../benchmarks.md`](../benchmarks.md)). Check that cyrius's vendored
   `lib/niyama.cyr` matches the latest tag.
-- **Make `cyrius audit` gateable.** It exits 1 on accepted findings, so it
-  cannot gate anything. On the 6.7.5 pin it lints `src/` + `tests/` +
-  `fuzz/` — 21 warnings (9 / 11 / 1): 16 lines over 120 characters and 5
-  runs of consecutive blank lines — and counts 150 public functions
-  without doc comments. Document the functions and clear the lint set, or
-  record which findings are accepted so a non-zero exit means something
-  new; then CI's advisory lint step can gate too.
-- **pcre and vim compile trust their allocations.** `niyama_pcre_compile`
-  and `niyama_vim_compile` dereference their `alloc()`'d NFA unchecked
-  (`pcre.cyr:1751`, `vim.cyr:1153`), and vim does not check that its lazy
-  init succeeded. Heap exhaustion becomes a write to the NULL page instead
-  of `*_E_TOO_LARGE`, the 1.0.9 C10 class. bre and re2 refuse both since
-  1.2.0; the same one-line refusal in the other two, with a test under a
-  capped allocator.
-- **vim's search is quadratic in line length.** `niyama_vim_search_at`
-  still restarts an anchored Pike run at every start offset — the loop
-  bre and re2 had through 1.1.0 (issue 2026-11-03 search-quadratic). Port
-  their single pass ([ADR 0013](../adr/0013-bre-gnu-operators-backrefs-leftmost-longest.md)
-  § 4, [architecture 005](../architecture/005-pike-thread-order-is-start-order.md)),
-  with the same differential against the per-offset answer. cyim is the
-  consumer.
 - **POSIX subexpression rules in bre** (and re2 under `RE2_FLAG_LONGEST`).
   Group extents among equal-length matches are the first in priority
   order, not POSIX's subexpression leftmost-longest; and the backreference
@@ -64,20 +43,20 @@ each kind of change can land:
   nullable body: `\([ab]*\)\+\1\{1,2\}` over `abaab` matches 5 bytes
   (POSIX: 4; glibc: 0). The issue that asked for leftmost-longest named
   sub-match extents as its second step. ADR 0013 § Consequences.
-- **bre / re2 constant factor against GNU grep.** After 1.2.0's single
-  pass and first-byte skip, the 300,000-line fixture runs `line.*005` in
-  1.4 s (GNU grep 3.12: 40 ms) — what remains is per-thread work, not the
-  algorithm. A required-literal prefilter (not just a leading byte) or a
-  lazily built DFA for patterns without captures are the known next steps;
-  measure with `docs/benchmarks.md` § v1.2.0's fixture harness.
-- **pcre backreference inside its own group.** A `\N` read while group N
-  is open sees the current iteration's start with the previous iteration's
-  end; when that span is negative the backreference moves the position
-  backwards. `(?:x(a\1?))+` over `"xaxaa"`: niyama answers (0,3) with
-  group 1 = (3,3); PCRE2 answers (0,5), group 1 = (3,5), because it keeps a
-  group's previous capture until the group closes. Pre-existing (1.0.13
-  answers the same); fixing it changes capture bookkeeping, so it needs
-  its own design note. Found by the 1.1.0 differential run.
+- **bre / re2 / vim constant factor against GNU grep.** 1.2.1's
+  required-literal prefilter took the 300,000-line fixture's `line.*005` to
+  60 ms (GNU grep 3.12: 40 ms) and `[0-9][0-9]5 of` to 90 ms (14 ms). What
+  remains is per-thread work on lines that do hold the literal: `fixture`
+  is 200 ms against 10 ms. A lazily built DFA for capture-free patterns is
+  the known next step (ADR 0014 § Alternatives); measure with
+  `docs/benchmarks.md` § v1.2.1's fixture table.
+- **Let CI's lint step gate.** Since 1.2.1 `cyrius lint` reports 0 warnings
+  and `cyrius doc --check` 0 undocumented functions over `src/`, `tests/`
+  and `fuzz/`, so `cyrius audit` exits 0 and can gate. CI's lint step is
+  still advisory (`continue-on-error`, `src/` only, and CLAUDE.md § CI
+  says so). `cyrius lint` exits 0 even with warnings, so a gate must read
+  its `N warnings` line, or run `cyrius audit`, which also runs the tests
+  and benches. Changing the rule is a CLAUDE.md edit as well as a CI edit.
 - **Flag loops → `loop` / `break`.** The engines' scanners and matchers
   use a flag + `continue` (CLAUDE.md § Cyrius Conventions) from an era
   when `break` past a `var` was unreliable; it is not on 6.7.5. Adopting
@@ -88,6 +67,53 @@ each kind of change can land:
   into 6.7.x `const` changes what kind of name a consumer sees, and a
   `const` beside a same-name `var` anywhere in a consumer's unit is a hard
   error. Not recommended for v1.x; revisit only with a v2.0 namespace.
+
+## 1.3.0 — the review's answer-changing fixes
+
+The 1.2.1 P(-1) review ([audit](../audit/2026-12-05-audit.md) § Deferred
+to 1.3.0, with repros) found these. Each changes answers on valid patterns
+or refuses patterns that compile today, which ADR 0010 keeps out of a patch.
+On 2026-12-05 the user placed them in a 1.3.0 minor, with an ADR that
+amends ADR 0010 where needed.
+
+1. **Group spans after a failed call.** bre, re2, pcre and vim publish group
+   0..9 only on success. After a miss, `group_start` / `group_end` report the
+   previous match. Clear them.
+2. **Reject unsupported escapes.** `_nfa_lit_byte` returns any unknown
+   escaped byte as a literal: re2 `^/admin\z` matches `/adminz`, pcre
+   `\x41` matches `x41`, vim `\a` is BEL. Refuse them per engine (each
+   flavor's own escape set), and make a backslash inside a bre bracket
+   literal, as POSIX does (`[^\/]*`).
+3. **Flavor bugs.**
+   - vim:
+     - very-magic toggles (`\+` `\?` `\=` literal, `<` `>` word bounds);
+     - `^` / `$` as anchors after `\(` / `\|` and before `\)` / `\|`
+       (and anywhere in `\V`);
+     - `\ze` on an untaken branch, and `\ze` before `\zs`;
+     - `\{-,m}` dropping m;
+     - `\<` / `\>` on Unicode word characters;
+     - multibyte bracket members;
+     - `^*`.
+   - re2: nullable-star extents (`(|a)*`, compile `x*` as `(x+)?` as RE2
+     does).
+   - pcre:
+     - `(?(N)…)` on an open group;
+     - `(?i)` backreferences;
+     - backreferences to a group still open, which move the position
+       backwards and can publish start > end. PCRE2 keeps the previous
+       iteration's capture until the group closes; this needs its own design
+       note (found by the 1.1.0 differential; 1.0.13 answers the same).
+   - bre: `[[.a.]]` / `[[=a=]]`; a quantifier after `\{0\}`.
+4. **Strictness.**
+   - Refuse invalid class ranges (`[z-a]`, `[a-\d]`).
+   - Apply the 1,000 count ceiling to open-ended `{n,}`.
+   - Accept vim's plain `}` closer, `\{}`, `\{,n}` and reversed counts.
+   - Refuse a stacked vim quantifier (`a**`), as vim does.
+
+**Candidate, not yet placed:** strict UTF-8 on the niyama side. Overlong,
+surrogate and F5–F7 sequences decode as one codepoint today, and invalid
+bytes in a pattern are accepted (RE2 refuses them). It changes answers on
+invalid input only.
 
 ## Post-fold extension candidates
 

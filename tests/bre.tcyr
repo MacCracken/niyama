@@ -20,12 +20,14 @@ fn t_match(pat, input) {
     return niyama_bre_match(nfa, input);
 }
 
+# Compile `pat` and search the subject; -1 when it does not compile.
 fn t_search(pat, input) {
     var nfa = niyama_bre_compile(pat);
     if (nfa == 0) { return 0 - 1; }
     return niyama_bre_search(nfa, input);
 }
 
+# The error code compiling `pat` gives, or 0 when it compiles.
 fn t_err(pat) {
     var nfa = niyama_bre_compile(pat);
     if (nfa != 0) { return 0; }
@@ -63,8 +65,25 @@ fn t_grp(pat, input, n) {
     return gs * 1000 + niyama_bre_group_end(nfa, n);
 }
 
+# Run every test group; the exit code is the failure count.
 fn main() {
     alloc_init();
+
+    # === 1.2.1 — heap exhaustion is an error, not a NULL-page write ====
+    # ALLOC_MAX caps one alloc() (lib/alloc.cyr). This group must run before
+    # anything else touches the engine: the first cap refuses its lazy init.
+    test_group("bre-alloc-exhaustion");
+    var cap_saved = ALLOC_MAX;
+    ALLOC_MAX = 64;
+    assert_eq(niyama_bre_compile("a"), 0, "refused lazy init: no handle");
+    assert_eq(niyama_bre_last_error(), BRE_E_TOO_LARGE, "... and says so");
+    ALLOC_MAX = cap_saved;
+    assert_neq(niyama_bre_compile("a"), 0, "the next compile retries the init");
+    ALLOC_MAX = 128;
+    assert_eq(niyama_bre_compile("a"), 0, "refused handle alloc: no handle");
+    assert_eq(niyama_bre_last_error(), BRE_E_TOO_LARGE, "... and says so");
+    ALLOC_MAX = cap_saved;
+    assert_neq(niyama_bre_compile("a"), 0, "uncapped again");
 
     # === Literals =====================================================
     test_group("literals");
@@ -346,7 +365,6 @@ fn main() {
     assert_neq(niyama_bre_compile("\\(a\\)\\(b\\)\\(c\\)\\(d\\)\\(e\\)\\(f\\)\\(g\\)\\(h\\)\\(i\\)"),
       0, "9 groups compile (max valid)");
 
-
     # === v1.0.9 P(-1) regressions =====================================
     test_group("bre-v109-brace-nesting");
     assert_eq(t_match("\\(a\\{1,2\\}\\)\\{1,2\\}", "aa"), 1, "nested brace vs aa");
@@ -507,6 +525,43 @@ fn main() {
     assert_eq(t_err("a\\{9223372036854775808\\}"), BRE_E_TOO_LARGE, "count past 2^63");
     assert_eq(t_err("a\\{1,9223372036854775808\\}"), BRE_E_TOO_LARGE, "max past 2^63");
     assert_eq(t_ext("a\\{1000\\}", "a"), 0 - 1, "1000 still compiles");
+
+    # === 1.2.1 — required-literal prefilter ==========================
+    test_group("bre-required-literals");
+    assert_eq(t_search("line.*005", "line 000123 of"), 0 - 1, "required 005 absent");
+    assert_eq(t_search("line.*005", "line 000005 of"), 0, "required 005 present");
+    assert_eq(t_search("a\\(bc\\|bd\\)e", "xabde"), 1, "alternation branches are not required");
+    assert_eq(t_search("a\\(bc\\|bd\\)e", "xabd"), 0 - 1, "the literal after the join is");
+    assert_eq(t_search("a\\(xyz\\)*b", "ab"), 0, "a starred literal is not required");
+    assert_eq(t_search("\\(foo\\)\\{2\\}", "foo foofoo"), 4, "repeated copies");
+    var rl = niyama_bre_compile("a.*005");
+    assert_eq(niyama_bre_search_at(rl, "005 a", 5, 2), 0 - 1, "only s[from..) counts");
+    assert_eq(niyama_bre_search_at(rl, "x a 005", 7, 1), 2, "... found after from");
+    assert_eq(t_search("\\(a\\)\\1zz", "aazz"), 0, "backreference patterns still match");
+
+    # === 1.2.1 — hardening ===========================================
+    test_group("bre-hardening");
+    # A backreference compare is charged per 32 bytes: this ran 26 s inside
+    # the default budget at 240 KB. A regression is a hang.
+    var bs = alloc(60002);
+    var hb = 0;
+    while (hb < 20000) { store8(bs + hb, 97); hb = hb + 1; }
+    store8(bs + 20000, 98);
+    hb = 20001;
+    while (hb < 60001) { store8(bs + hb, 97); hb = hb + 1; }
+    store8(bs + 60001, 0);
+    assert_eq(t_search("\\(a*\\)b.*\\1c", bs), 0 - 1, "long backreference compares give up");
+    assert_eq(niyama_bre_last_error(), BRE_E_STEP_LIMIT, "... on the step limit");
+    # Every call reports its own outcome: an early return used to leave the
+    # STEP_LIMIT above in place.
+    var hn = niyama_bre_compile("a");
+    assert_eq(niyama_bre_search_at(hn, "aa", 2, 5), 0 - 1, "from > len");
+    assert_eq(niyama_bre_last_error(), BRE_E_OK, "... resets last_error");
+    assert_eq(niyama_bre_last_step_count(), 0, "... and the step count");
+    var hu = alloc_used();
+    var hi = 0;
+    while (hi < 100) { niyama_bre_compile("[a-z]\\{2\\}foo"); hi = hi + 1; }
+    assert(alloc_used() - hu < 100 * 2048, "100 compiles keep < 2 KB each");
 
     return assert_summary();
 }

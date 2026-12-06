@@ -11,38 +11,61 @@ include "lib/assert.cyr"
 include "lib/unicode/normalize.cyr"
 include "src/fuzzy.cyr"
 
+# Distance from `pat` to all of `s` (default k); -1 when `pat` does not compile.
 fn d(pat, s) {
     var h = niyama_fuzzy_compile(pat);
     if (h == 0) { return 0 - 1; }
     return niyama_fuzzy_distance(h, s);
 }
 
+# Compile `pat` and match it at the start of the subject; -1 when it does
+# not compile.
 fn t_match(pat, s) {
     var h = niyama_fuzzy_compile(pat);
     if (h == 0) { return 0 - 1; }
     return niyama_fuzzy_match(h, s);
 }
 
+# Whole-string fuzzy match of `s` within `k` edits; -1 on a compile failure.
 fn t_match_k(pat, s, k) {
     var h = niyama_fuzzy_compile_opts(pat, k, 0);
     if (h == 0) { return 0 - 1; }
     return niyama_fuzzy_match(h, s);
 }
 
+# Substring fuzzy search of `s` within `k` edits; -1 on a compile failure.
 fn t_search_k(pat, s, k) {
     var h = niyama_fuzzy_compile_opts(pat, k, 0);
     if (h == 0) { return 0 - 1; }
     return niyama_fuzzy_search(h, s);
 }
 
+# Prefix fuzzy match of `s` within `k` edits; -1 on a compile failure.
 fn t_prefix_k(pat, s, k) {
     var h = niyama_fuzzy_compile_opts(pat, k, 0);
     if (h == 0) { return 0 - 1; }
     return niyama_fuzzy_search_prefix(h, s);
 }
 
+# Run every test group; the exit code is the failure count.
 fn main() {
     alloc_init();
+
+    # === 1.2.1 — heap exhaustion is an error, not a NULL-page write ====
+    # ALLOC_MAX caps one alloc() (lib/alloc.cyr). This group must run before
+    # anything else touches the engine: the first cap refuses its lazy init.
+    test_group("fuzzy-alloc-exhaustion");
+    var cap_saved = ALLOC_MAX;
+    ALLOC_MAX = 64;
+    assert_eq(niyama_fuzzy_compile("a"), 0, "refused lazy init: no handle");
+    assert_eq(niyama_fuzzy_last_error(), FUZZY_E_PATTERN_TOO_LONG, "... and says so");
+    ALLOC_MAX = cap_saved;
+    assert_neq(niyama_fuzzy_compile("a"), 0, "the next compile retries the init");
+    ALLOC_MAX = 256;
+    assert_eq(niyama_fuzzy_compile("a"), 0, "refused handle alloc: no handle");
+    assert_eq(niyama_fuzzy_last_error(), FUZZY_E_PATTERN_TOO_LONG, "... and says so");
+    ALLOC_MAX = cap_saved;
+    assert_neq(niyama_fuzzy_compile("a"), 0, "uncapped again");
 
     # === Distance correctness — known Levenshtein values =============
     test_group("fuzzy-distance");
@@ -174,7 +197,6 @@ fn main() {
     assert_neq(h_no_nfd, 0, "no-NFD compile succeeds");
     assert_eq(niyama_fuzzy_match(h_no_nfd, "config"), 1, "no-NFD ASCII match");
 
-
     # === v1.0.9 P(-1) regressions =====================================
     test_group("fuzzy-v109-overlong-subject");
     # Over-long subjects were silently CLAMPED inside the DP, so a match past
@@ -212,6 +234,29 @@ fn main() {
     # ASCII fast path must be unaffected.
     var v109_ah = niyama_fuzzy_compile_opts("dog", 0, FUZZY_FLAG_UNICODE_NFD);
     assert_eq(niyama_fuzzy_search(v109_ah, "a dog here"), 2, "ASCII NFD path offset");
+
+    # === 1.2.1 — hardening ===========================================
+    test_group("fuzzy-hardening");
+    # NFD stops at the length limit instead of normalizing all of a huge
+    # subject (90 MB crashed; 1 MB kept 60 MB of heap), and allocates nothing.
+    var hn = niyama_fuzzy_compile_opts("cafe", 1, FUZZY_FLAG_UNICODE_NFD);
+    var big = alloc(1000001);
+    var bi = 0;
+    while (bi < 500000) { store8(big + bi * 2, 195); store8(big + bi * 2 + 1, 169); bi = bi + 1; }
+    store8(big + 1000000, 0);
+    var hu = alloc_used();
+    assert_eq(niyama_fuzzy_search(hn, big), 0 - 1, "1 MB NFD subject refused");
+    assert_eq(niyama_fuzzy_last_error(), FUZZY_E_TEXT_TOO_LONG, "... as TEXT_TOO_LONG");
+    assert_eq(alloc_used() - hu, 0, "... without allocating");
+    hu = alloc_used();
+    var si = 0;
+    while (si < 100) {
+        niyama_fuzzy_search(hn, "un café noir");
+        niyama_fuzzy_search(niyama_fuzzy_compile("confg"), "the config file");
+        si = si + 1;
+    }
+    assert(alloc_used() - hu < 100 * 512, "searches allocate nothing beyond the handle");
+    assert_eq(niyama_fuzzy_search(hn, "un café noir"), 3, "NFD search offset unchanged");
 
     return assert_summary();
 }

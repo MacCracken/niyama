@@ -20,6 +20,8 @@ include "lib/unicode/normalize.cyr"
 include "src/fuzzy.cyr"
 
 var _rng_state = 0xFEEDFACE;
+# xorshift32 step: the next pseudo-random value. The fixed seed keeps every
+# run reproducible.
 fn rng() {
     var x = _rng_state;
     x = x ^ (x << 13);
@@ -31,6 +33,7 @@ fn rng() {
     return x;
 }
 
+# A random `n`-byte subject into `buf`, NUL-terminated.
 fn gen_str(buf, n) {
     var i = 0;
     while (i < n) {
@@ -44,17 +47,86 @@ fn gen_str(buf, n) {
     return 0;
 }
 
+# Distance from `a` to `b` with an unbounded edit budget; -1 when `a` does
+# not compile.
 fn dist(a, b) {
     var h = niyama_fuzzy_compile_opts(a, 1000000, 0);
     if (h == 0) { return 0 - 1; }
     return niyama_fuzzy_distance(h, b);
 }
 
+# The larger of `x` and `y`.
 fn max_int(x, y) {
     if (x > y) { return x; }
     return y;
 }
 
+# 1.2.1 — the codepoints the NFD differential draws from: ASCII, precomposed
+# letters (é, ḉ — two levels deep), combining marks of several classes in
+# both orders, Hangul LV / LVT, singletons (Kelvin → K, Ohm → Ω), a CJK
+# compatibility ideograph in each plane, and U+FFFD.
+var _nfd_cps_a = "a#e#é#ḉ#\xcc\x81#\xcc\xa7#\xcc\xa3#\xd6\xb0#가#각#K#Ω#豈#丽#�";
+var _nfd_units = 0;
+var _nfd_ulen = 0;
+var _nfd_un = 0;
+
+# Split the palette into unit tables, then add three invalid units: a lone
+# continuation byte, a truncated lead, and 0xFF.
+fn _nfd_init() {
+    _nfd_units = alloc(32 * 8);
+    _nfd_ulen = alloc(32 * 8);
+    var n = strlen(_nfd_cps_a);
+    var i = 0;
+    var start = 0;
+    while (i <= n) {
+        var e = 0;
+        if (i == n) { e = 1; }
+        elif (load8(_nfd_cps_a + i) == 35) { e = 1; }
+        if (e == 1) {
+            store64(_nfd_units + _nfd_un * 8, _nfd_cps_a + start);
+            store64(_nfd_ulen + _nfd_un * 8, i - start);
+            _nfd_un = _nfd_un + 1;
+            start = i + 1;
+        }
+        i = i + 1;
+    }
+    var bad = alloc(4);
+    store8(bad, 128);
+    store8(bad + 1, 195);
+    store8(bad + 2, 255);
+    var b = 0;
+    while (b < 3) {
+        store64(_nfd_units + _nfd_un * 8, bad + b);
+        store64(_nfd_ulen + _nfd_un * 8, 1);
+        _nfd_un = _nfd_un + 1;
+        b = b + 1;
+    }
+    return 0;
+}
+
+# fuzzy's allocation-free NFD against stdlib str_normalize on one random
+# string; 1 when they differ.
+fn nfd_diff_one(buf, units) {
+    var o = 0;
+    var k = 0;
+    while (k < units) {
+        var r = rng();
+        var u = r - (r / _nfd_un) * _nfd_un;
+        var src = load64(_nfd_units + u * 8);
+        var ln = load64(_nfd_ulen + u * 8);
+        var j = 0;
+        while (j < ln) { store8(buf + o, load8(src + j)); o = o + 1; j = j + 1; }
+        k = k + 1;
+    }
+    store8(buf + o, 0);
+    var want = str_normalize(str_new(buf, o), NFD);
+    var got = _fuzzy_nfd(buf, o);
+    if (got != str_len(want)) { return 1; }
+    if (memeq(_fuzzy_nfd_out, str_data(want), got) == 0) { return 1; }
+    return 0;
+}
+
+# Run the sweeps and differentials; the exit code is the failure count.
 fn main() {
     alloc_init();
 
@@ -158,6 +230,24 @@ fn main() {
     # Negative threshold.
     assert_eq(niyama_fuzzy_compile_opts("foo", 0 - 1, 0), 0, "negative threshold rejects");
     assert_eq(niyama_fuzzy_last_error(), FUZZY_E_INVALID_THRESHOLD, "INVALID_THRESHOLD code");
+
+    # 1.2.1 — the allocation-free NFD is byte-identical to str_normalize.
+    _fuzzy_lazy_init();
+    _nfd_init();
+    var nbuf = alloc(256);
+    var nbad = 0;
+    var ni = 0;
+    while (ni < 400) {
+        nbad = nbad + nfd_diff_one(nbuf, rng() & 15);
+        ni = ni + 1;
+    }
+    assert_eq(nbad, 0, "fuzzy NFD == stdlib str_normalize NFD");
+    # Past FUZZY_MAX_TEXT_LEN it stops instead of normalizing everything.
+    var nbig = alloc(5003);
+    var nb2 = 0;
+    while (nb2 < 2500) { store8(nbig + nb2 * 2, 195); store8(nbig + nb2 * 2 + 1, 169); nb2 = nb2 + 1; }
+    store8(nbig + 5000, 0);
+    assert_eq(_fuzzy_nfd(nbig, 5000), 0 - 1, "NFD past the limit answers -1");
 
     return assert_summary();
 }

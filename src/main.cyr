@@ -4,6 +4,7 @@
 # entry that reports identity. Real CLI tooling (testing, benchmarks)
 # lives in programs/ at each milestone.
 
+# Print niyama's name and version (the smoke binary's only job).
 fn main(): i64 {
     # The version is cyrius.cyml's [package].version — the VERSION file —
     # which `cyrius build` provides as CYRIUS_PKG_VERSION. A literal here went

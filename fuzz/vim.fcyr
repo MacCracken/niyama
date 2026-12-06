@@ -3,7 +3,8 @@
 # Mode-coverage fuzz: every random pattern is tested across all four
 # magicness modes. Pike NFA is structurally linear-time so we don't
 # need timeout protection. Asserts: no crash, search returns int,
-# rejection invariants hold.
+# rejection invariants hold. 1.2.1 — plus a differential: the single-pass
+# search against the per-offset loop it replaced (see diff_one).
 
 include "lib/alloc.cyr"
 include "lib/string.cyr"
@@ -15,6 +16,8 @@ include "src/unicode_props.cyr"
 include "src/vim.cyr"
 
 var _rng_state = 0xBADC0FFE;
+# xorshift32 step: the next pseudo-random value. The fixed seed keeps every
+# run reproducible.
 fn rng() {
     var x = _rng_state;
     x = x ^ (x << 13);
@@ -43,6 +46,7 @@ fn gen_pat(buf, n) {
     return 0;
 }
 
+# A random `n`-byte subject into `buf`, NUL-terminated.
 fn gen_input(buf, n) {
     var i = 0;
     while (i < n) {
@@ -56,6 +60,134 @@ fn gen_input(buf, n) {
     return 0;
 }
 
+# === 1.2.1 differential ===============================================
+# Token-built patterns (the byte alphabet above rarely compiles into a
+# pattern that matches) and a subject over ASCII, a two-byte and a
+# three-byte codepoint, and a lone continuation byte.
+var _toks_a = "a#b#.#*#\\+#\\=#\\{-\\}#\\{1,2\\}#\\(#\\)#\\|#[ab]#[^a]#^";
+var _toks_b = "$#\\<#\\>#\\zs#\\ze#\\w#\\s#é#€#\\p{L}# #a*#.*#\\(a\\|b\\)";
+var _toks = 0;
+var _tok_off = 0;
+var _tok_len = 0;
+var _tok_n = 0;
+var _cp_slot = 0;
+var _diff_bad = 0;
+var _diff_n = 0;
+
+# Join the two halves, then split the '#'-separated token string into offset
+# / length tables.
+fn _tok_init() {
+    var la = strlen(_toks_a);
+    var lb = strlen(_toks_b);
+    _toks = alloc(la + lb + 2);
+    memcpy(_toks, _toks_a, la);
+    store8(_toks + la, 35);
+    memcpy(_toks + la + 1, _toks_b, lb);
+    store8(_toks + la + 1 + lb, 0);
+    _tok_off = alloc(64 * 8);
+    _tok_len = alloc(64 * 8);
+    _cp_slot = alloc(8);
+    var n = strlen(_toks);
+    var i = 0;
+    var start = 0;
+    while (i <= n) {
+        var end = 0;
+        if (i == n) { end = 1; }
+        elif (load8(_toks + i) == 35) { end = 1; }
+        if (end == 1) {
+            store64(_tok_off + _tok_n * 8, start);
+            store64(_tok_len + _tok_n * 8, i - start);
+            _tok_n = _tok_n + 1;
+            start = i + 1;
+        }
+        i = i + 1;
+    }
+    return 0;
+}
+
+# A random pattern of `ntok` tokens into `buf`; returns its length.
+fn gen_tok_pat(buf, ntok) {
+    var o = 0;
+    var k = 0;
+    while (k < ntok) {
+        var r = rng();
+        var t = r - (r / _tok_n) * _tok_n;
+        var src = _toks + load64(_tok_off + t * 8);
+        var ln = load64(_tok_len + t * 8);
+        var j = 0;
+        while (j < ln) { store8(buf + o, load8(src + j)); o = o + 1; j = j + 1; }
+        k = k + 1;
+    }
+    store8(buf + o, 0);
+    return o;
+}
+
+# A random subject of n units into `buf`; returns its byte length.
+fn gen_small_input(buf, n) {
+    var o = 0;
+    var i = 0;
+    while (i < n) {
+        var r = rng();
+        var c = r - (r / 7) * 7;
+        if (c == 0) { store8(buf + o, 97); o = o + 1; }
+        elif (c == 1) { store8(buf + o, 98); o = o + 1; }
+        elif (c == 2) { store8(buf + o, 32); o = o + 1; }
+        elif (c == 3) { store8(buf + o, 10); o = o + 1; }
+        elif (c == 4) { store8(buf + o, 195); store8(buf + o + 1, 169); o = o + 2; }
+        elif (c == 5) {
+            store8(buf + o, 226); store8(buf + o + 1, 130); store8(buf + o + 2, 172);
+            o = o + 3;
+        }
+        else { store8(buf + o, 169); o = o + 1; }
+        i = i + 1;
+    }
+    store8(buf + o, 0);
+    return o;
+}
+
+# 1.2.0's search, on codepoint boundaries: an anchored run at each start in
+# turn. Returns the attempt offset, or -1; the groups are left in the handle.
+fn old_search(nfa, s, len, from) {
+    var i = from;
+    while (i <= len) {
+        if (_vim_pike_exec(nfa, s, len, i, 1) >= 0) { return i; }
+        var st = 1;
+        if (i < len) {
+            if (load8(s + i) >= 128) { st = _uc_decode_utf8(s, i, len, _cp_slot); }
+        }
+        i = i + st;
+    }
+    return 0 - 1;
+}
+
+# Groups 0 and 1, packed, for comparing two searches.
+fn groups_of(nfa) {
+    var g = niyama_vim_group_start(nfa, 0) + 1;
+    g = g * 64 + niyama_vim_group_end(nfa, 0) + 1;
+    g = g * 64 + niyama_vim_group_start(nfa, 1) + 1;
+    g = g * 64 + niyama_vim_group_end(nfa, 1) + 1;
+    return g;
+}
+
+# The single pass finds the attempt, group 0 and group 1 that the per-offset
+# loop finds, in every mode and from any codepoint-boundary `from`.
+fn diff_one(pat, mode, s, len, from) {
+    var nfa = niyama_vim_compile_opts(pat, mode);
+    if (nfa == 0) { return 0; }
+    _diff_n = _diff_n + 1;
+    var r_new = niyama_vim_search_at(nfa, s, len, from);
+    var g_new = groups_of(nfa);
+    var r_old = old_search(nfa, s, len, from);
+    if (r_old != r_new) { _diff_bad = _diff_bad + 1; assert_eq(r_new, r_old, pat); return 0; }
+    if (r_old >= 0) {
+        var g_old = groups_of(nfa);
+        if (g_old != g_new) { _diff_bad = _diff_bad + 1; assert_eq(g_new, g_old, pat); }
+    }
+    return 0;
+}
+
+# Compile one random pattern: a refusal must carry an error code, and a
+# handle must search without crashing.
 fn fuzz_one(pat_buf, in_buf, mode) {
     var nfa = niyama_vim_compile_opts(pat_buf, mode);
     if (nfa == 0) {
@@ -68,6 +200,7 @@ fn fuzz_one(pat_buf, in_buf, mode) {
     return 0;
 }
 
+# Run the sweeps and differentials; the exit code is the failure count.
 fn main() {
     alloc_init();
 
@@ -170,6 +303,21 @@ fn main() {
     }
     store8(big_a + 50, 0);
     assert_eq(niyama_vim_match(nfa_dos, big_a), 0, "50a no-b terminates");
+
+    # 1.2.1 — the single-pass search against 1.2.0's per-offset loop.
+    _tok_init();
+    var dpat = alloc(256);
+    var din = alloc(64);
+    var diter = 0;
+    while (diter < 600) {
+        gen_tok_pat(dpat, (rng() & 3) + 1);
+        var dlen = gen_small_input(din, rng() & 15);
+        var dmode = rng() & 3;
+        diff_one(dpat, dmode, din, dlen, 0);
+        diter = diter + 1;
+    }
+    assert_eq(_diff_bad, 0, "differential: no mismatch");
+    assert(_diff_n > 300, "differential: cases compared");
 
     return assert_summary();
 }

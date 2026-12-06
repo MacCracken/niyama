@@ -38,18 +38,44 @@ var _input_8k = 0;           # 8,000 'a', no 'b'
 
 # === Compile benches =================================================
 
+# Concatenate two strings into a fresh buffer: keeps a long bench input inside
+# the 120-column lint limit, byte-identical to the one literal it replaced.
+fn _join(a, b) {
+    var la = strlen(a);
+    var lb = strlen(b);
+    var r = alloc(la + lb + 1);
+    memcpy(r, a, la);
+    memcpy(r + la, b, lb);
+    store8(r + la + lb, 0);
+    return r;
+}
+
+# `n` copies of `unit` into a fresh buffer (a long pattern kept inside the
+# 120-column lint limit).
+fn _rep(unit, n) {
+    var lu = strlen(unit);
+    var r = alloc(lu * n + 1);
+    var i = 0;
+    while (i < n) { memcpy(r + i * lu, unit, lu); i = i + 1; }
+    store8(r + lu * n, 0);
+    return r;
+}
+
+# Bench row `re2_compile_literal`.
 fn b_compile_literal() {
     var nfa = niyama_re2_compile("foobar");
     if (nfa == 0) { return 0 - 1; }
     return 0;
 }
 
+# Bench row `re2_compile_alt`.
 fn b_compile_alt() {
     var nfa = niyama_re2_compile("cat|dog|fish");
     if (nfa == 0) { return 0 - 1; }
     return 0;
 }
 
+# Bench row `re2_compile_email`.
 fn b_compile_email() {
     var nfa = niyama_re2_compile("[a-z]+@[a-z]+\\.[a-z]+");
     if (nfa == 0) { return 0 - 1; }
@@ -58,39 +84,47 @@ fn b_compile_email() {
 
 # === Search benches ==================================================
 
+# Bench row `re2_search_literal`.
 fn b_search_literal() {
     return niyama_re2_search(_nfa_literal, _input_long);
 }
 
+# Bench row `re2_search_alt`.
 fn b_search_alt() {
     return niyama_re2_search(_nfa_alt, _input_long);
 }
 
+# Bench row `re2_search_class`.
 fn b_search_class() {
     return niyama_re2_search(_nfa_class, _input_long);
 }
 
+# Bench row `re2_search_email`.
 fn b_search_email() {
     return niyama_re2_search(_nfa_email, _input_email);
 }
 
 # === Linear-time DoS-resistance benches (the load-bearing ones) ======
 
+# Bench row `re2_dos_alt_explosion (200a)`.
 fn b_dos_alt() {
     # (a|a)* against 200 'a's with no terminator — backtracking would
     # explore 2^200 paths. Pike NFA: linear.
     return niyama_re2_match(_nfa_dos_alt, _input_dos);
 }
 
+# Bench row `re2_dos_nested_star (200a)`.
 fn b_dos_nested() {
     return niyama_re2_match(_nfa_dos_nested, _input_dos);
 }
 
+# Bench row `re2_dos_optional_chain (30a)`.
 fn b_dos_optional() {
     # a?{30}a{30} against 30 'a's. Cox's adversary.
     return niyama_re2_match(_nfa_dos_optional, _input_dos);
 }
 
+# `n` 'a' bytes into `buf`, NUL-terminated.
 fn fill_a(buf, n) {
     var i = 0;
     while (i < n) {
@@ -114,6 +148,7 @@ fn bench_search_alt_longest() {
     return niyama_re2_search(_nfa_alt_longest, _input_long);
 }
 
+# Build the fixtures, run every bench row and print the report.
 fn main() {
     alloc_init();
 
@@ -123,10 +158,14 @@ fn main() {
     _nfa_email       = niyama_re2_compile("[a-z]+@[a-z]+\\.[a-z]+");
     _nfa_dos_alt     = niyama_re2_compile("(a|a)*b");
     _nfa_dos_nested  = niyama_re2_compile("(a*)*b");
-    _nfa_dos_optional = niyama_re2_compile("a?a?a?a?a?a?a?a?a?a?a?a?a?a?a?a?a?a?a?a?a?a?a?a?a?a?a?a?a?a?aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+    _nfa_dos_optional = niyama_re2_compile(_join(_rep("a?", 30), _rep("a", 30)));
 
     _input_short  = "needle in here";
-    _input_long   = "lorem ipsum dolor sit amet, consectetur adipiscing elit, sed do eiusmod tempor incididunt ut labore et dolore magna aliqua. needle alice42 cat dog fish in the middle. user@example.com sits at the end of this corpus.";
+    _input_long   = _join(
+      _join(
+        "lorem ipsum dolor sit amet, consectetur adipiscing elit, sed do eiusmod ",
+        "tempor incididunt ut labore et dolore magna aliqua. needle alice42 cat "),
+      "dog fish in the middle. user@example.com sits at the end of this corpus.");
     _input_email  = "send mail to user@example.com please";
 
     _nfa_long_line   = niyama_re2_compile("a.*b");

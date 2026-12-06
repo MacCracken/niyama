@@ -6,7 +6,7 @@
 > **Update 2026-12-05 (1.2.0)** — this ADR's bre decision rested first on
 > "no identified bre consumer with a hard backref need". kriya is one: its
 > POSIX `grep`, `nl -b p` and `find -regex` compile through `niyama_bre`
-> (issue `docs/development/issues/2026-11-03-niyama-bre-backreferences-have-a-consumer.md`).
+> (issue `docs/development/issues/archive/2026-11-03-niyama-bre-backreferences-have-a-consumer.md`).
 > ADR 0013 takes Option A for bre — a step-limited backtracking fallback
 > used only by patterns containing `\N` — with the exposure surface this ADR
 > lays out: `BRE_OP_BACKREF`, a has-backref flag, `niyama_bre_set_step_limit`

@@ -62,7 +62,12 @@ answers no match / `-1`, and a search does not try later starts).
 `BRE_MAX_SAVES = 20` (10 groups × 2). Patterns at boundary error
 with `BRE_E_TOO_LARGE` or `BRE_E_SYNTAX`. The backreference matcher's
 stack starts at 32 KB and grows to at most 2^24 words; it holds at most 2
-words per step, so under the default budget it stays under ~16 MB.
+words per step, so under the default budget it stays under ~16 MB. Since
+1.2.1 a backreference compare costs one step plus one per 32 bytes it
+compares, so the budget bounds time as well as steps. The budget is per
+call and every start offset of a search draws on it: a linear-time pattern
+such as `\([0-9]\)\1` runs out on a subject of a few hundred KB and answers
+-1 with `BRE_E_STEP_LIMIT`. Check `last_error()`, or raise the limit.
 
 ## niyama_re2 — RE2 flavor (linear-time-guaranteed)
 
@@ -92,7 +97,10 @@ A search is one O(N × M) pass (since 1.2.0; it restarted at every byte
 offset before) and starts a match only on a codepoint boundary.
 
 **Limits**: same as bre, plus `RE2_MAX_NAMES = 9`,
-`RE2_NAME_MAX_LEN = 31`.
+`RE2_NAME_MAX_LEN = 31`. Groups nest at most 1,000 deep (since 1.2.1, as in
+Google RE2 and Go); deeper is `RE2_E_TOO_LARGE`. Repetition counts above
+1,000 are `RE2_E_TOO_LARGE` however many digits they have (they wrapped
+before 1.2.1).
 
 ## niyama_pcre — Perl-compatible (backtracking)
 
@@ -131,7 +139,9 @@ try later starts). Unreachable under the default step limit.
 (configurable). The backtrack stack starts at 32 KB and grows to at most
 128 MB (2^24 words); a match holds at most 3 words per step, so under the
 default step limit it stays under ~24 MB. The 1.0.x depth limit of 256 is
-gone (ADR 0012).
+gone (ADR 0012). Since 1.2.1: groups nest at most 250 deep (PCRE2's
+default), deeper is `PCRE_E_TOO_LARGE`; counts no longer wrap; and a
+backreference compare costs one step plus one per 32 bytes compared.
 
 ## niyama_fuzzy — Levenshtein edit-distance
 
@@ -149,11 +159,13 @@ Wagner-Fischer DP, two-row optimized. Not a regex (per ADR 0005).
 | `niyama_fuzzy_last_error()` | `FUZZY_E_*` | |
 
 **Flags**: `FUZZY_FLAG_CASE_INSENSITIVE = 1` (ASCII fold),
-`FUZZY_FLAG_UNICODE_NFD = 2` (NFD-normalize pat + input via stdlib
-`str_normalize`).
+`FUZZY_FLAG_UNICODE_NFD = 2` (NFD-normalize pat + input; byte-identical to
+stdlib `str_normalize(_, NFD)`, on fixed buffers since 1.2.1).
 
-**Error codes**: `FUZZY_E_OK = 0`, `FUZZY_E_PATTERN_TOO_LONG = 1`,
-`FUZZY_E_INVALID_THRESHOLD = 2`, `FUZZY_E_NFD_OVERFLOW = 3`.
+**Error codes**: `FUZZY_E_OK = 0`, `FUZZY_E_PATTERN_TOO_LONG = 1` (also a
+refused allocation at compile, since 1.2.1), `FUZZY_E_INVALID_THRESHOLD = 2`,
+`FUZZY_E_NFD_OVERFLOW = 3`, `FUZZY_E_TEXT_TOO_LONG = 4` (**v1.0.9**, a
+call-time code; see Limits).
 
 **Limits**: `FUZZY_MAX_PAT_LEN = 256`, `FUZZY_MAX_TEXT_LEN = 4096`
 (**v1.0.9**: a subject over this limit is now REJECTED with
@@ -177,7 +189,7 @@ Pike NFA, codepoint-stepped. vim/cyim flavor, 4 magicness modes
 | Function | Returns | Notes |
 |----------|---------|-------|
 | `niyama_vim_compile(pat)` | nfa pointer or `0` | default mode = MAGIC |
-| `niyama_vim_compile_opts(pat, mode)` | nfa pointer or `0` | mode ∈ {VERY_NOMAGIC, NOMAGIC, MAGIC, VERY_MAGIC} |
+| `niyama_vim_compile_opts(pat, mode)` | nfa pointer or `0` | mode ∈ {VERY_MAGIC, MAGIC, NOMAGIC, VERY_NOMAGIC} |
 | `niyama_vim_match(nfa, s)` | `0` / `1` | |
 | `niyama_vim_search(nfa, s)` | offset or `-1` | |
 | `niyama_vim_search_at(nfa, s, len, from)` | offset or `-1` | |
@@ -185,8 +197,14 @@ Pike NFA, codepoint-stepped. vim/cyim flavor, 4 magicness modes
 | `niyama_vim_group_end(nfa, n)` | offset or `-1` | |
 | `niyama_vim_last_error()` | `VIM_E_*` | |
 
-**Modes**: `VIM_MODE_VERY_NOMAGIC = 0`, `VIM_MODE_NOMAGIC = 1`,
-`VIM_MODE_MAGIC = 2` (default), `VIM_MODE_VERY_MAGIC = 3`.
+A search is one O(N × M) pass (since 1.2.1; it restarted at every byte
+offset before) and starts a match only on a codepoint boundary. It returns
+the offset of the attempt that matched; with `\zs` the match itself starts
+later, at `niyama_vim_group_start(nfa, 0)`.
+
+**Modes**: `VIM_MODE_VERY_MAGIC = 0`, `VIM_MODE_MAGIC = 1` (default),
+`VIM_MODE_NOMAGIC = 2`, `VIM_MODE_VERY_NOMAGIC = 3` (ADR 0006; this table
+had them reversed until 1.2.1).
 
 **Error codes**: `VIM_E_OK = 0`, `VIM_E_SYNTAX = 1`,
 `VIM_E_BACKREF_UNSUPPORTED = 2` (per ADR 0009 — post-fold revisit
@@ -207,14 +225,18 @@ appear at the public surface as required dependencies.
   `\P{NAME}` matcher.
 - `unicode_to_lower(cp)` — used by re2/pcre's `(?i)` Unicode
   case-fold for multi-byte literals.
-- `str_normalize(s, form)` — used by fuzzy's
-  `FUZZY_FLAG_UNICODE_NFD`.
+- `unicode_canonical_decomp(cp, buf, cap)` and `_uc_canonical_reorder`
+  — used by fuzzy's `FUZZY_FLAG_UNICODE_NFD` (since 1.2.1; it called
+  `str_normalize(s, NFD)` before, and its output is byte-identical).
 - `_uc_decode_utf8(src, off, src_len, cp_out)` — used by re2/pcre/vim
   matchers for codepoint extraction.
 
 Consumers must include `lib/unicode/categories.cyr`,
-`lib/unicode/casefold.cyr`, `lib/unicode/normalize.cyr` (transitively
-including `_decode.cyr`) and `lib/str.cyr` alongside niyama.
+`lib/unicode/casefold.cyr` and `lib/unicode/normalize.cyr` (transitively
+including `_decode.cyr`) alongside niyama, plus `lib/alloc.cyr` and
+`lib/string.cyr`. `dist/niyama.deps` lists the leaves, and since v1.0.13
+the bundle's own requires block includes them. `lib/str.cyr` is no longer
+needed since 1.2.1.
 
 ### From `src/posix_classes.cyr` (niyama-internal shared)
 

@@ -30,12 +30,8 @@
 #   niyama_pcre_set_step_limit(n)    -> set process-wide step budget
 #   niyama_pcre_last_step_count()    -> step count of most recent match
 #
-# Out of scope for M3 (per ADR 0004):
-#   - Lookbehind (?<=...) (?<!...) — deferred to v0.8.0 (needs
-#     fixed-width compile-time analysis).
-#   - Unicode property classes \p{L} — deferred to v0.9.0 (Unicode
-#     table is shared across re2/pcre/fuzzy and lands together).
-#   - Recursion (?R) (?P>name) — deferred to v0.8.0.
+# M3 deferred lookbehind, recursion (both v0.8.0) and \p{L} (v0.8.0, ADR
+# 0008); all have landed.
 #
 # v0.7.0 (per ADR 0007) lands the no-Unicode-dep pcre catch-up:
 #   - POSIX bracket classes [:alpha:] etc. via shared posix_classes module
@@ -114,17 +110,17 @@ var PCRE_OP_UCHAR_CI   = 26;
 var PCRE_OP_LOOKBEHIND  = 28;  # arg1: end_pc; arg2: fixed width
 var PCRE_OP_NLOOKBEHIND = 29;
 # v0.8.0 — recursion `(?R)` (whole pattern), `(?P>NAME)` (named group).
-# Stores target group_idx in low 16 bits of arg1. Matcher walks the
-# compiled program to find SAVE 2*idx (open) and SAVE 2*idx+1 (close),
-# runs sub-match from open+1, terminates at close+1. Saves are
-# snapshot/restored around the recursive call so inner captures don't
-# leak into the outer match. Numeric `(?N)` syntax NOT supported in
-# v0.8.0; (?R) and (?P>name) only.
-var PCRE_OP_RECURSE     = 30;  # arg1 (low 16): target group_idx (0..9)
+# Stores the target group_idx in the small field (bits 8..23). The matcher
+# walks the compiled program to find SAVE 2*idx (open) and SAVE 2*idx+1
+# (close), runs the sub-match from open+1 and ends it at close+1; the UNDO
+# trail rolls its captures back afterwards (ADR 0012), so inner captures don't
+# leak into the outer match. Numeric `(?N)` syntax NOT supported; (?R) and
+# (?P>name) only.
+var PCRE_OP_RECURSE     = 30;  # small field: target group_idx (0..9)
 
 # === NFA layout ======================================================
 
-var PCRE_NFA_HEADER_SIZE = 256;  # extra slack vs bre/re2 (216) for names
+var PCRE_NFA_HEADER_SIZE = 256;  # the name table itself follows the classes
 var PCRE_OFF_INSTR_COUNT = 0;
 var PCRE_OFF_INSTRS_OFF  = 8;
 var PCRE_OFF_CLASS_COUNT = 16;
@@ -199,6 +195,12 @@ var _pcre_name_base = 0;
 var _pcre_instr_n = 0;
 var _pcre_class_n = 0;
 var _pcre_capture_n = 0;
+# 1.2.1 — group nesting depth while parsing, and its ceiling: PCRE2's default ("parentheses are too deeply nested").
+# The parser recurses once per group, and `(?:` emits no instruction, so the
+# MAX_INSTRS ceiling never bounded the depth: a pattern of ~20,000 nested
+# `(?:` overflowed the native stack (SIGSEGV). Deeper is PCRE_E_TOO_LARGE.
+var _pcre_depth = 0;
+var _PCRE_MAX_DEPTH = 250;
 var _pcre_name_n = 0;
 var _pcre_loop_n = 0;
 var _pcre_err = 0;
@@ -206,6 +208,9 @@ var _pcre_last_err = 0;
 
 # Process-lifetime scratch.
 var _pcre_init = 0;
+# 1.2.1 — the NFA every compile builds in; a success is copied out of it
+# right-sized by _nfa_publish (process-lifetime, allocated by the lazy init).
+var _pcre_cnfa = 0;
 # v1.0.9 — capacity must match the `n_max > 1000` ceiling this engine advertises;
 # it was 64, so {0,65}..{0,1000} were rejected TOO_LARGE despite passing it.
 var PCRE_MAX_QSPLITS = 1000;
@@ -228,6 +233,16 @@ var _pcre_tmpl = 0;
 var _pcre_m_saves = 0;
 # 1.1.0 — reachability scratch for _pcre_body_nullable, one byte per pc.
 var _pcre_reach = 0;
+# 1.2.1 — per group (0..15), the bt index of the innermost open RECURSE MARK
+# into it, or -1. A RECURSE MARK saves the value it replaced in tag bits 40..63
+# (0 for -1: a MARK's index is at least 2), and every pop restores it, the way
+# the tag carries `stop`. The RECURSE arm's loop check used to walk the whole
+# MARK chain for this, uncounted: O(depth) per step, so `(?<n>b)?a(?P>n)?(?R)?`
+# over 100,000 'a' took 16.9 s inside the step limit.
+var _pcre_rtop = 0;
+# 1 once a RECURSE MARK has been pushed since the registers were last reset:
+# only then does _pcre_begin_match pay the 16 stores.
+var _pcre_rtop_dirty = 1;
 var _pcre_step_limit = 1000000;
 var _pcre_step_count = 0;
 # Scratch globals for _pcre_find_group_pcs return values (Cyrius lacks
@@ -300,17 +315,23 @@ fn _pcre_lazy_init(): i64 {
     _pcre_m_saves   = alloc((PCRE_MAX_SAVES + PCRE_MAX_INSTRS) * 8);
     _pcre_bt        = alloc(_PCRE_BT_INIT * 8);
     _pcre_reach     = alloc(PCRE_MAX_INSTRS + 8);
+    _pcre_rtop      = alloc(16 * 8);
     # v1.0.9 — alloc() returns 0 on exhaustion (lib/alloc.cyr). Every pointer
     # above is dereferenced unconditionally by the compiler and matcher, so an
     # unchecked 0 turned heap exhaustion into a write to the NULL page. Bail
     # WITHOUT setting the init flag, so a later call retries rather than
     # running on half-initialised state.
+    _pcre_cnfa = alloc(PCRE_NFA_HEADER_SIZE + PCRE_MAX_INSTRS * 16 + PCRE_MAX_CLASSES * 32
+      + PCRE_MAX_NAMES * PCRE_NAME_SLOT_SIZE);
+    if (_pcre_cnfa == 0) { _pcre_err = PCRE_E_TOO_LARGE; return 0; }
     if (_pcre_q_splits == 0) { _pcre_err = PCRE_E_TOO_LARGE; return 0; }
     if (_pcre_m_cp_slot == 0) { _pcre_err = PCRE_E_TOO_LARGE; return 0; }
     if (_pcre_tmpl == 0) { _pcre_err = PCRE_E_TOO_LARGE; return 0; }
     if (_pcre_m_saves == 0) { _pcre_err = PCRE_E_TOO_LARGE; return 0; }
     if (_pcre_bt == 0) { _pcre_err = PCRE_E_TOO_LARGE; return 0; }
     if (_pcre_reach == 0) { _pcre_err = PCRE_E_TOO_LARGE; return 0; }
+    if (_pcre_rtop == 0) { _pcre_err = PCRE_E_TOO_LARGE; return 0; }
+    if (_nfa_ready() == 0) { _pcre_err = PCRE_E_TOO_LARGE; return 0; }
     _pcre_bt_cap = _PCRE_BT_INIT;
     _pcre_init = 1;
     return 0;
@@ -843,7 +864,7 @@ fn _pcre_parse_class(): i64 {
             else {
                 var lc = _pcre_lit_byte();
                 if (_pcre_err != PCRE_E_OK) { return 0 - 1; }
-                if (_pcre_pos + 1 < _pcre_pat_len && load8(_pcre_pat + _pcre_pos) == 45 && load8(_pcre_pat + _pcre_pos + 1) != 93) {
+                if (_nfa_range_dash(_pcre_pat, _pcre_pat_len, _pcre_pos) == 1) {
                     _pcre_pos = _pcre_pos + 1;
                     var hi = _pcre_lit_byte();
                     if (_pcre_err != PCRE_E_OK) { return 0 - 1; }
@@ -865,7 +886,7 @@ fn _pcre_parse_class(): i64 {
         else {
             var lc2 = _pcre_lit_byte();
             if (_pcre_err != PCRE_E_OK) { return 0 - 1; }
-            if (_pcre_pos + 1 < _pcre_pat_len && load8(_pcre_pat + _pcre_pos) == 45 && load8(_pcre_pat + _pcre_pos + 1) != 93) {
+            if (_nfa_range_dash(_pcre_pat, _pcre_pat_len, _pcre_pos) == 1) {
                 _pcre_pos = _pcre_pos + 1;
                 var hi2 = _pcre_lit_byte();
                 if (_pcre_err != PCRE_E_OK) { return 0 - 1; }
@@ -961,13 +982,7 @@ fn _pcre_parse_group_intro(): i64 {
             # consume `)`, return -7 (fully consumed).
             _pcre_pos = _pcre_pos + 2;  # skip `P>`
             var rname_start = _pcre_pos;
-            var rname_p = _pcre_pos;
-            while (rname_p < _pcre_pat_len) {
-                var rc = load8(_pcre_pat + rname_p);
-                if (rc == 41) { rname_p = _pcre_pat_len; }       # break on `)`
-                else          { rname_p = rname_p + 1; }
-            }
-            # Re-find the close paren.
+            # The name runs to the close paren.
             var rclose = rname_start;
             while (rclose < _pcre_pat_len && load8(_pcre_pat + rclose) != 41) {
                 rclose = rclose + 1;
@@ -1102,7 +1117,11 @@ fn _pcre_parse_group_intro(): i64 {
         var num = 0;
         var have_digits = 0;
         while (_pcre_pos < _pcre_pat_len && load8(_pcre_pat + _pcre_pos) >= 48 && load8(_pcre_pat + _pcre_pos) <= 57) {
-            num = num * 10 + (load8(_pcre_pat + _pcre_pos) - 48);
+            # 1.2.1 — saturate. The count used to wrap: a 20-digit one came out small
+            # and compiled as that many copies (`a{18446744073709551617}` was `a{1}`).
+            # Past 1,000,000 it now stays above every ceiling, so it is refused.
+            if (num <= 1000000) { num = num * 10 + (load8(_pcre_pat + _pcre_pos) - 48); }
+            if (num > 1000000) { num = 1000001; }
             _pcre_pos = _pcre_pos + 1;
             have_digits = 1;
         }
@@ -1199,7 +1218,10 @@ fn _pcre_parse_primary(): i64 {
         } else {
             _pcre_branch_reset_base = 0 - 1;
         }
+        _pcre_depth = _pcre_depth + 1;
+        if (_pcre_depth > _PCRE_MAX_DEPTH) { _pcre_err = PCRE_E_TOO_LARGE; return 0; }
         _pcre_parse_alt();
+        _pcre_depth = _pcre_depth - 1;
         _pcre_branch_reset_base = saved_br;
         if (_pcre_err != PCRE_E_OK) { return 0; }
         if (_pcre_pos >= _pcre_pat_len || load8(_pcre_pat + _pcre_pos) != 41) { _pcre_err = PCRE_E_SYNTAX; return 0; }
@@ -1560,7 +1582,7 @@ fn _pcre_apply_star_inline(body_start, lazy): i64 {
     return 0;
 }
 
-fn _pcre_apply_brace_q(save_primary_start, atom_start): i64 {
+fn _pcre_apply_brace_q(atom_start): i64 {
     if (_pcre_instr_n == atom_start) { _pcre_err = PCRE_E_SYNTAX; return 0; }
     # v1.0.9 — snapshot the compiled atom; repetitions are relocated copies.
     var tmpl_n = _pcre_tmpl_save(atom_start, _pcre_instr_n);
@@ -1568,7 +1590,8 @@ fn _pcre_apply_brace_q(save_primary_start, atom_start): i64 {
     var n_min = 0;
     var have_min = 0;
     while (_pcre_pos < _pcre_pat_len && load8(_pcre_pat + _pcre_pos) >= 48 && load8(_pcre_pat + _pcre_pos) <= 57) {
-        n_min = n_min * 10 + (load8(_pcre_pat + _pcre_pos) - 48);
+        if (n_min <= 1000000) { n_min = n_min * 10 + (load8(_pcre_pat + _pcre_pos) - 48); }
+        if (n_min > 1000000) { n_min = 1000001; }
         _pcre_pos = _pcre_pos + 1;
         have_min = 1;
     }
@@ -1580,7 +1603,8 @@ fn _pcre_apply_brace_q(save_primary_start, atom_start): i64 {
         n_max = 0;
         var have_max = 0;
         while (_pcre_pos < _pcre_pat_len && load8(_pcre_pat + _pcre_pos) >= 48 && load8(_pcre_pat + _pcre_pos) <= 57) {
-            n_max = n_max * 10 + (load8(_pcre_pat + _pcre_pos) - 48);
+            if (n_max <= 1000000) { n_max = n_max * 10 + (load8(_pcre_pat + _pcre_pos) - 48); }
+            if (n_max > 1000000) { n_max = 1000001; }
             _pcre_pos = _pcre_pos + 1;
             have_max = 1;
         }
@@ -1668,7 +1692,6 @@ fn _pcre_apply_brace_q(save_primary_start, atom_start): i64 {
 }
 
 fn _pcre_parse_atom(): i64 {
-    var save_primary_start = _pcre_pos;
     var atom_start = _pcre_instr_n;
     _pcre_parse_primary();
     if (_pcre_err != PCRE_E_OK) { return 0; }
@@ -1678,7 +1701,7 @@ fn _pcre_parse_atom(): i64 {
         _pcre_apply_simple_q(atom_start, c);
     }
     elif (c == 123) {
-        _pcre_apply_brace_q(save_primary_start, atom_start);
+        _pcre_apply_brace_q(atom_start);
     }
     return 0;
 }
@@ -1736,6 +1759,8 @@ fn _pcre_parse_alt(): i64 {
 
 # === Compiler entry ==================================================
 
+# Compile a NUL-terminated PCRE-flavor pattern. Returns an opaque NFA pointer,
+# or 0 with the code in niyama_pcre_last_error().
 fn niyama_pcre_compile(pat): i64 {
     _pcre_lazy_init();
     # The compiler and matcher dereference every scratch buffer unchecked, so a
@@ -1748,7 +1773,7 @@ fn niyama_pcre_compile(pat): i64 {
     var instr_bytes = PCRE_MAX_INSTRS * 16;
     var class_bytes = PCRE_MAX_CLASSES * 32;
     var name_bytes  = PCRE_MAX_NAMES * PCRE_NAME_SLOT_SIZE;
-    var nfa = alloc(PCRE_NFA_HEADER_SIZE + instr_bytes + class_bytes + name_bytes);
+    var nfa = _pcre_cnfa;
     var instrs = nfa + PCRE_NFA_HEADER_SIZE;
     var classes = instrs + instr_bytes;
     var names = classes + class_bytes;
@@ -1778,6 +1803,7 @@ fn niyama_pcre_compile(pat): i64 {
     _pcre_instr_n = 0;
     _pcre_class_n = 0;
     _pcre_capture_n = 0;
+    _pcre_depth = 0;
     _pcre_name_n = 0;
     _pcre_loop_n = 0;
     # v0.7.0 — reset inline-flag + branch-reset state per compile.
@@ -1804,8 +1830,13 @@ fn niyama_pcre_compile(pat): i64 {
     store64(nfa + PCRE_OFF_CAPTURES,    _pcre_capture_n);
     store64(nfa + PCRE_OFF_NAME_COUNT,  _pcre_name_n);
     store64(nfa + _PCRE_OFF_LOOP_COUNT, _pcre_loop_n);
+    store64(_nfa_lit_block, 0);
+    var names_len = PCRE_MAX_NAMES * PCRE_NAME_SLOT_SIZE;
+    var out = _nfa_publish(nfa, PCRE_NFA_HEADER_SIZE, _pcre_instr_n, _pcre_class_n, names_len,
+      PCRE_OFF_INSTRS_OFF, PCRE_OFF_CLASSES_OFF, PCRE_OFF_NAMES_OFF);
+    if (out == 0) { _pcre_last_err = PCRE_E_TOO_LARGE; return 0; }
     _pcre_last_err = PCRE_E_OK;
-    return nfa;
+    return out;
 }
 
 # The most recent compile's error, or — once a match / search has run — that
@@ -1817,11 +1848,14 @@ fn niyama_pcre_last_error(): i64 {
     return _pcre_last_err;
 }
 
+# Set the backtracking budget per match / search call (default 1,000,000;
+# per process). A call that exhausts it fails closed: no match / -1.
 fn niyama_pcre_set_step_limit(n): i64 {
     _pcre_step_limit = n;
     return 0;
 }
 
+# Backtracking steps the most recent match / search spent.
 fn niyama_pcre_last_step_count(): i64 {
     return _pcre_last_step_count;
 }
@@ -1948,6 +1982,15 @@ fn _pcre_bt_commit(bt, top, mark, saves, scope0): i64 {
     return w;
 }
 
+# 1.2.1 — a RECURSE MARK with tag `e` closes: its group's innermost open
+# recursion is again the one it replaced (tag bits 40..63, 0 = none).
+fn _pcre_rtop_restore(e): i64 {
+    var prev = (e >> 40) & 0xFFFFFF;
+    if (prev == 0) { prev = 0 - 1; }
+    store64(_pcre_rtop + ((e >> 36) & 15) * 8, prev);
+    return 0;
+}
+
 # Run the program from pc 0 at `start_pos`. Returns the end position of the first
 # match in leftmost-first (backtracking) order, or -1: no match, the step limit
 # was reached, or — with _pcre_err set to PCRE_E_DEPTH_EXCEEDED — the backtrack
@@ -2015,6 +2058,7 @@ fn _pcre_match_run(instrs, instr_count, class_base, input, input_len, start_pos,
                     # sub-match failed. Leave its scope.
                     var bt_type = (e >> 2) & 7;
                     stop = ((e >> 22) & 0x3FFF) - 1;
+                    if (bt_type == _PCRE_SUB_RECURSE) { _pcre_rtop_restore(e); }
                     var bt_pos = load64(bt + (top - 1) * 8);
                     mark = load64(bt + (top - 2) * 8) - 1;
                     top = top - 2;
@@ -2266,6 +2310,12 @@ fn _pcre_match_run(instrs, instr_count, class_base, input, input_len, start_pos,
                         fail = 1;
                     }
                     else {
+                        # 1.2.1 — the compare costs a step per 32 bytes on top
+                        # of this step's 1. As one step it let `(a*)\1b` over
+                        # 200 KB run 11.9 s inside the 1M limit (PCRE2 counts
+                        # it and stops at once).
+                        _pcre_step_count = _pcre_step_count + (glen >> 5);
+                        if (_pcre_step_count > _pcre_step_limit) { return 0 - 1; }
                         var br_k = 0;
                         while (br_k < glen) {
                             if (load8(input + pos + br_k) != load8(input + gs + br_k)) {
@@ -2330,22 +2380,20 @@ fn _pcre_match_run(instrs, instr_count, class_base, input, input_len, start_pos,
                     # position can only repeat itself: `(?R)?a`, `(a|(?R))`.
                     # PCRE2 stops such a loop (RECURSELOOP); the 256-frame bound
                     # used to. Fail this branch, as the bound's fallback did.
+                    # 1.2.1 — that recursion is _pcre_rtop's entry, O(1).
                     var rc_loop = 0;
-                    var rc_m = mark;
-                    while (rc_m >= 0) {
-                        var rc_e = load64(bt + rc_m * 8);
-                        if (((rc_e >> 2) & 7) == _PCRE_SUB_RECURSE) {
-                            if (((rc_e >> 36) & 15) == rc_g) {
-                                if (load64(bt + (rc_m - 1) * 8) == pos) { rc_loop = 1; }
-                                rc_m = 0 - 1;
-                            }
-                        }
-                        if (rc_m >= 0) { rc_m = load64(bt + (rc_m - 2) * 8) - 1; }
+                    var rc_near = 0 - 1;
+                    if (rc_g < 16) { rc_near = load64(_pcre_rtop + rc_g * 8); }
+                    if (rc_near >= 0) {
+                        if (load64(bt + (rc_near - 1) * 8) == pos) { rc_loop = 1; }
                     }
+                    var rc_save = 0;
+                    if (rc_near >= 0) { rc_save = rc_near; }
                     if (rc_loop == 1) { fail = 1; }
                     elif (_pcre_find_group_pcs(instrs, instr_count, rc_g) < 0) { fail = 1; }
                     else {
                         m_tag = _PCRE_BT_MARK | (_PCRE_SUB_RECURSE << 2) | ((pc + 1) << 8) | (rc_g << 36);
+                        m_tag = m_tag | (rc_save << 40);
                         m_body_pc = _pcre_grp_open_pc;
                         m_body_pos = pos;
                         m_stop = _pcre_grp_close_pc + 1;
@@ -2384,6 +2432,10 @@ fn _pcre_match_run(instrs, instr_count, class_base, input, input_len, start_pos,
             store64(bt + (top + 1) * 8, pos);
             store64(bt + (top + 2) * 8, m_tag | ((stop + 1) << 22));
             mark = top + 2;
+            if (((m_tag >> 2) & 7) == _PCRE_SUB_RECURSE) {
+                store64(_pcre_rtop + ((m_tag >> 36) & 15) * 8, mark);
+                _pcre_rtop_dirty = 1;
+            }
             top = top + 3;
             stop = m_stop;
             pc = m_body_pc;
@@ -2413,6 +2465,7 @@ fn _pcre_match_run(instrs, instr_count, class_base, input, input_len, start_pos,
                 # Continue from where the body ended; its captures discarded.
                 top = _pcre_bt_unwind(bt, top, mark, saves);
                 pc = t_cont;
+                _pcre_rtop_restore(t_e);
             }
             elif (t_type == _PCRE_SUB_NLOOKAHEAD) {
                 top = _pcre_bt_unwind(bt, top, mark, saves);
@@ -2452,6 +2505,16 @@ fn _pcre_match_run(instrs, instr_count, class_base, input, input_len, start_pos,
 # catastrophic-backtracking ceiling was really (len+1) x _pcre_step_limit.
 fn _pcre_begin_match(): i64 {
     _pcre_step_count = 0;
+    # 1.2.1 — no recursion is open. A run that ends normally pops every MARK and
+    # leaves these -1 again; one that gives up mid-way ends the operation.
+    if (_pcre_rtop_dirty == 1) {
+        var rg = 0;
+        while (rg < 16) {
+            store64(_pcre_rtop + rg * 8, 0 - 1);
+            rg = rg + 1;
+        }
+        _pcre_rtop_dirty = 0;
+    }
     _pcre_last_callout = 0 - 1;
     # v1.0.9 — clear the match-time error so niyama_pcre_last_error() after a
     # match/search reports THIS operation. Compile errors are read straight after
@@ -2498,6 +2561,8 @@ fn _pcre_run_at(nfa, input, input_len, from): i64 {
     return r;
 }
 
+# 1 if the pattern matches at offset 0 of NUL-terminated `s` (it need not
+# reach the end), else 0. Groups are readable with niyama_pcre_group_*.
 fn niyama_pcre_match(nfa, s): i64 {
     if (nfa == 0) { return 0; }
     _pcre_begin_match();
@@ -2508,12 +2573,16 @@ fn niyama_pcre_match(nfa, s): i64 {
     return 0;
 }
 
+# The start of the first match in NUL-terminated `s`, or -1.
 fn niyama_pcre_search(nfa, s): i64 {
     if (nfa == 0) { return 0 - 1; }
     var len = strlen(s);
     return niyama_pcre_search_at(nfa, s, len, 0);
 }
 
+# The start of the first match in `s[from..len)` that begins at or after
+# `from`, or -1. Lookbehind and assertions see the whole buffer. -1 for a
+# negative `from` / `len` or `from > len`.
 fn niyama_pcre_search_at(nfa, s, len, from): i64 {
     if (nfa == 0) { return 0 - 1; }
     # v1.0.9 — `from` is caller-supplied and was never validated; a negative
@@ -2542,12 +2611,16 @@ fn niyama_pcre_search_at(nfa, s, len, from): i64 {
     return 0 - 1;
 }
 
+# Start of group `n` (0 = the whole match, moved by `\K`) from the last
+# successful match / search on this NFA, or -1 when it did not participate.
 fn niyama_pcre_group_start(nfa, n): i64 {
     if (nfa == 0)        { return 0 - 1; }
     if (n < 0 || n > 9)  { return 0 - 1; }
     return load64(nfa + PCRE_OFF_SAVES + n * 16);
 }
 
+# End (exclusive) of group `n` from the last successful match / search on this
+# NFA, or -1 when it did not participate.
 fn niyama_pcre_group_end(nfa, n): i64 {
     if (nfa == 0)        { return 0 - 1; }
     if (n < 0 || n > 9)  { return 0 - 1; }
