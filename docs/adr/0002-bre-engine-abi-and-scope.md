@@ -9,6 +9,15 @@
 > bre consumers wanting backref → `niyama_pcre` with the equivalent
 > pattern. `BRE_E_BACKREF_UNSUPPORTED = 2` keeps its current name
 > and meaning.
+>
+> **Update 2026-12-05 (1.2.0)** — superseded in part by
+> [ADR 0013](0013-bre-gnu-operators-backrefs-leftmost-longest.md): bre
+> accepts backreferences (a step-limited backtracker runs the patterns
+> that have one; code 2 is reserved), reads the GNU operators
+> ``\+ \? \| \w \W \s \S \b \B \` \'`` instead of treating them as
+> literals, follows glibc's context rules for `^`, `$` and `*`, and
+> reports the leftmost-longest match. The ABI shape below is unchanged
+> apart from the additions ADR 0013 lists.
 
 ## Context
 

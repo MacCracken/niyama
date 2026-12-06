@@ -4,6 +4,204 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [1.2.0] — 2026-12-05
+
+Repairs the five gaps kriya filed against `niyama_bre` / `niyama_re2` on
+2026-11-03 (`docs/development/issues/`), and moves the toolchain to cyrius
+6.7.18. bre now reads the GNU operators instead of matching them as literal
+characters, takes backreferences, follows POSIX/glibc's context rules for
+`^` `$` `*`, and reports the leftmost-*longest* match. re2 gains an opt-in
+leftmost-longest mode. A bre or re2 search is one linear pass: through 1.1.0
+it restarted at every start offset and was quadratic in the line length.
+The decisions are in
+[ADR 0013](docs/adr/0013-bre-gnu-operators-backrefs-leftmost-longest.md).
+
+It is a minor, not the 1.1.1 patch first planned. It adds entry points,
+error codes and opcodes, and changes bre answers, which ADR 0010 allows only
+outside a v1.x patch. Every existing number keeps its value.
+
+### Security
+
+- **bre / re2 search was quadratic in the line length — a CPU-exhaustion
+  DoS on untrusted input** (HIGH on the audit scale). `search_at` restarted
+  an anchored Pike run at every start offset, and each run could scan to
+  the end. Seconds per line were enough to hold a `grep`-style caller:
+
+  | `a.*b` over n × `a` (no match) | n = 2,000 | n = 4,000 | n = 8,000 |
+  |---|---|---|---|
+  | `niyama_bre_search_at`, 1.1.0 | 425 ms | 1,705 ms | 6,819 ms |
+  | `niyama_re2_search_at`, 1.1.0 | 445 ms | 1,765 ms | 7,104 ms |
+  | either, 1.2.0 | 1 ms | 1–2 ms | 3 ms |
+
+  re2's contract is linear time on untrusted input (ADR 0003) — what
+  daimon's pattern gates rely on — and its search entry points broke it.
+  Both engines now run one O(L × m) Pike pass: a thread for the program
+  start is seeded at each step behind every live thread
+  (ADR 0013 § 4, [architecture 005](docs/architecture/005-pike-thread-order-is-start-order.md)).
+  vim's search still has the per-offset loop; roadmap § Maintenance.
+
+### Fixed
+
+- **bre read `\+ \? \| \w \W \s \S \b \B` as literal characters** — a
+  silent wrong answer at exit 0. `a\+b` matched `a+b` and not `aab`; kriya
+  `grep -c` answered 0 on its four probe lines where GNU grep 3.12 answers
+  2, 3, 4, 4 and 1. They are now the GNU operators (see **Changed**).
+- **bre reported the leftmost-*first* match**, where POSIX requires the
+  leftmost-longest: `a*\(ab\)*` on `ab` matched `a`, `x*\|b` on `b` matched
+  the empty string.
+- **bre misread the POSIX-literal `*` and a `^` that opens a group.** `^*`
+  starred the anchor and matched every line, `\(*a\)` was a syntax error,
+  and `x\(^a\)` matched a literal `^`. Now: `^*` matches a line starting
+  with `*`, `\(*a\)` matches `*a`, and `^` after `\(` or `\|` is an anchor.
+- **bre brace counts overflowed.** `a\{9223372036854775808\}` wrapped
+  negative, slipped under the `> 1000` ceiling and compiled as a single
+  `a`. Counts now saturate, so it is `BRE_E_TOO_LARGE`.
+- **re2 could start a match inside a UTF-8 sequence.** The per-byte loop
+  tried every byte offset: a lone continuation byte in a pattern (U+FFFD)
+  matched at offset 1 of `é`. The single pass seeds on codepoint
+  boundaries.
+- **bre / re2 compile trusted their scratch.** A failed lazy init was
+  overwritten by compile's own error reset, and the NFA `alloc()` was
+  dereferenced unchecked; both are now `*_E_TOO_LARGE`. The lazy inits
+  also stored through their pointers before checking them. (pcre and vim:
+  roadmap § Maintenance.)
+
+### Changed
+
+- **bre is POSIX BRE plus the GNU operators** (ADR 0013 § 1):
+  `\+` `\?` `\|`, `\w` `\W` `\s` `\S`, `\b` `\B`, `` \` `` `\'`, joining
+  v0.7.0's `\<` `\>`; `\{,n\}` is `\{0,n\}`; quantifiers stack (`a**` was a
+  syntax error). Context rules are glibc's — what GNU sed and `grep -o`
+  apply: `^` is an anchor at the start of a branch (after `\(`, after
+  `\|`) and a literal elsewhere; `$` is an anchor at the end and before
+  `\)` / `\|`; an anchor takes no quantifier, and at a branch start or
+  right after an anchor `*` `\+` `\?` are literals. `\{` with nothing to
+  repeat stays `BRE_E_SYNTAX`; `\d` stays `d`.
+- **bre accepts backreferences `\1`–`\9`** (ADR 0013 § 2, reopening
+  ADR 0009's bre half — kriya's POSIX `grep`, `nl -b p` and `find -regex`
+  are the consumer ADR 0009 said did not exist). A pattern with one runs on
+  a step-limited backtracker over an explicit stack (pcre's shape,
+  ADR 0012); every other pattern stays on the linear-time Pike VM. The
+  backtracker is leftmost-longest. A group that did not take part fails the
+  backreference; `\N` must name a group closed earlier in its branch
+  (`BRE_E_BAD_BACKREF`); an exhausted budget or stack fails closed with
+  `BRE_E_STEP_LIMIT` and no later start is tried.
+- **bre is leftmost-longest** for `match` and `search`, on both matchers.
+  Group extents among equal-length matches are the first in priority order
+  — not yet POSIX's subexpression rule (roadmap § Maintenance).
+- **re2 stays leftmost-first**, RE2's contract; `RE2_FLAG_LONGEST` opts in
+  to leftmost-longest (see **Added**). Under it, `a|ab` on `ab` matches
+  `ab`, as `grep -oE` does.
+- **`niyama_bre_last_error()` reports the most recent compile, match or
+  search**, as pcre's does since 1.1.0: a match or search sets `OK` or
+  `BRE_E_STEP_LIMIT`.
+- **Faster searches.** The single pass, a skip to the next occurrence of a
+  required leading byte while no thread is live (with no seed planted at
+  other bytes), and threads that copy only the save slots their pattern
+  uses (2 per group plus group 0, not all 20). Every bre and re2 search
+  and match row of the bench: −26% to −94% (see **Bench**).
+- **Toolchain `6.7.5` → `6.7.18`.** `rm -rf lib && cyrius deps` re-vendored
+  31 files (22 changed content), byte-identical to the 6.7.18 snapshot, and
+  re-locked `cyrius.lock`; `deps --verify` clean. The pin move needed no
+  source change and surfaced no new diagnostic. `dist/` regenerated:
+  `dist/niyama.deps` unchanged (4 leaves), `distlib --check` current.
+  cyrius 6.7.18's folded `lib/niyama.cyr` is byte-identical (body) to the
+  1.1.0 `dist/`, so the cyrius refold from this tag picks all of this up.
+- **Header layout (internal).** bre's NFA header grows 216 → 224 bytes for
+  a flags word at 216; re2 stores its flags at 232 (in its existing
+  256-byte header). Readers locate the regions through stored offsets.
+- **Docs.** ADR 0002, 0003, 0009 (bre half superseded) and 0010 (surface
+  tables and semantic invariants 2, 4, 5) carry dated 1.2.0 notes;
+  `docs/api/README.md`, README, state.md and the roadmap follow. CLAUDE.md
+  § Consumers lists kriya — it was missing, which is part of why these
+  gaps reached this repo late. The five issues are marked resolved.
+
+### Added
+
+- `niyama_bre_set_step_limit(n)` (default 1,000,000, per call) and
+  `niyama_bre_last_step_count()` (0 on the Pike path).
+- `niyama_re2_compile_opts(pat, flags)` with `RE2_FLAG_LONGEST = 1`.
+- Error codes: `BRE_E_BAD_BACKREF = 5`, `BRE_E_STEP_LIMIT = 6`
+  (match-time), `RE2_E_INVALID_FLAGS = 9`.
+- bre opcodes `WORDB = 12`, `NWORDB = 13`, `BOS = 14`, `EOS = 15`,
+  `BACKREF = 16`.
+- [ADR 0013](docs/adr/0013-bre-gnu-operators-backrefs-leftmost-longest.md)
+  and [architecture 005](docs/architecture/005-pike-thread-order-is-start-order.md).
+- Bench rows: `bre_search_long_line_8k`, `bre_search_alternation`,
+  `bre_search_gnu_word`, `bre_backref_doubled`, `bre_backref_repeated_word`,
+  `re2_search_long_line_8k`, `re2_search_alt_longest`.
+
+### Deferred
+
+Each has a roadmap § Maintenance slot:
+- **vim's search** has the same per-offset loop; port the single pass.
+- **POSIX subexpression rules** in bre (and re2 under `RE2_FLAG_LONGEST`):
+  group extents among equal-length matches, and XBD 9.3.6's null-repetition
+  rule in the backreference matcher, which changes an extent only for a
+  backreference to a group repeated with a nullable body
+  (`\([ab]*\)\+\1\{1,2\}` over `abaab`: 5 bytes; POSIX 4; glibc 0). The
+  leftmost-longest issue named sub-match extents as its second step.
+- **Constant factor against GNU grep**: `line.*005` over the 300,000-line
+  fixture is 1.4 s here and 40 ms in GNU grep 3.12 — per-thread work, not
+  the algorithm.
+
+### Tests / fuzz
+
+- `cyrius test`: **844 → 1,031** assertions, all green.
+  - `tests/bre.tcyr` 123 → 271. New groups: `backrefs`, `backref-errors`,
+    `backref-step-limit` (budget and stack ceiling, both failing closed),
+    `gnu-operators` (with kriya's `grep -c` probe), `alternation`,
+    `start-context`, `quantifier-stacking`, `leftmost-longest`,
+    `single-pass-search` (20,000-byte subjects), `brace-count-saturation`.
+  - `tests/re2.tcyr` 199 → 238: `re2-longest`, `re2-single-pass-search`.
+  - Every example in the five issues is an assertion; the three
+    `backref-rejection` assertions became backreference tests.
+- `cyrius fuzz`: **1715 → 1723** (`fuzz/bre.fcyr` 215 → 221,
+  `fuzz/re2.fcyr` 241 → 243). Each harness adds a 600-case differential
+  that asserts only on a mismatch: the single pass against 1.1.0's
+  algorithm (an anchored run per start offset; both re2 modes), bre's Pike
+  VM against its backtracker on `P\(\)\N`, and re2's longest mode never
+  moving the start or ending earlier. Run once at 60,000 cases per engine:
+  no mismatch.
+- **Against GNU sed 4.10** (glibc), 18,000 random cases plus 54 from the
+  issues: every difference is the deliberate `\{` refusal, one glibc error
+  (`[^a]*\B` on `ac acc` — an empty match at a word boundary), or the
+  null-repetition divergence above (ADR 0013 § Verification).
+
+### Bench
+
+Same-boot, 5 interleaved rounds, medians of `avg`
+([`docs/benchmarks.md`](docs/benchmarks.md) § v1.2.0):
+- **Pin** (6.7.5 → 6.7.18, 1.1.0 source), 57 rows: mean **+0.16%**, range
+  −1.6% .. +4.2%, nothing beyond ±5%.
+- **Source** (1.1.0 → 1.2.0, 6.7.18): all 14 bre and re2 search / match
+  rows −26% .. −94% (`bre_search_literal_hit` 22.7 → 1.3 µs,
+  `re2_search_class` 121.6 → 14.8 µs, `re2_dos_optional_chain` match
+  190.7 → 57.6 µs). The 7 compile rows −1.6% .. +3.1% (the new parser
+  state). Two vim compile rows read +5.0% / +5.1% with byte-identical vim
+  bench binaries on both sides — noise. pcre and fuzzy unchanged.
+- **New rows**: `bre_search_long_line_8k` 1.05 ms and
+  `re2_search_long_line_8k` 1.17 ms (1.1.0: 6.8 s / 7.0 s per call).
+- **Per-line `grep -c` over 300,000 lines** (the issue's fixture):
+
+  | Pattern | bre 1.1.0 | bre 1.2.0 | re2 1.1.0 | re2 1.2.0 |
+  |---|---|---|---|---|
+  | `line.*005` | 6,133 ms | 1,389 ms | 6,301 ms | 1,498 ms |
+  | `[0-9][0-9]5 of` | 3,014 ms | 889 ms | 3,160 ms | 1,095 ms |
+  | `fixture` | 1,382 ms | 205 ms | 1,378 ms | 212 ms |
+
+- DCE smoke binary 328,936 → 328,968 B (+32 B, all of it the 6.7.18
+  stdlib; DCE drops the engines from the smoke entry).
+
+### ABI summary
+
+- Opcodes: bre 0–16 (12–16 new); re2 0–19, pcre 0–30, vim 0–14 unchanged.
+- Error codes: bre adds 5, 6 and reserves 2 (with 4); re2 adds 9.
+- Entry points: +3 (`niyama_bre_set_step_limit`,
+  `niyama_bre_last_step_count`, `niyama_re2_compile_opts`).
+- Frozen invariants (ADR 0010): 2 (bre backref) and 5 (linear time) amended
+  for bre's backreference path; 4 amended to name it beside pcre.
+
 ## [1.1.0] — 2026-10-08
 
 The roadmap's v1.1.0: pcre's matcher keeps its backtrack state on an

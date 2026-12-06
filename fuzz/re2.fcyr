@@ -87,6 +87,119 @@ fn fill_a(buf, n) {
     return 0;
 }
 
+# === 1.2.0 differential ===============================================
+# Tokens for gen_tok_pat, '#'-separated (no token contains '#').
+var _toks = "a#a#b#.#*#+#?#*?#+?#(#)#|#[ab]#[^a]#{1,2}#{0,2}?#^#$#\\b#\\B#\\w#\\s#(?:#(?i)#(?m)# #A";
+var _tok_off = 0;
+var _tok_len = 0;
+var _tok_n = 0;
+var _diff_bad = 0;
+var _diff_n = 0;
+
+# Split the '#'-separated token string into offset / length tables.
+fn _tok_init() {
+    _tok_off = alloc(64 * 8);
+    _tok_len = alloc(64 * 8);
+    var n = strlen(_toks);
+    var i = 0;
+    var start = 0;
+    while (i <= n) {
+        var end = 0;
+        if (i == n) { end = 1; }
+        elif (load8(_toks + i) == 35) { end = 1; }
+        if (end == 1) {
+            store64(_tok_off + _tok_n * 8, start);
+            store64(_tok_len + _tok_n * 8, i - start);
+            _tok_n = _tok_n + 1;
+            start = i + 1;
+        }
+        i = i + 1;
+    }
+    return 0;
+}
+
+# A random pattern of `ntok` tokens into `buf`; returns its length.
+fn gen_tok_pat(buf, ntok) {
+    var o = 0;
+    var k = 0;
+    while (k < ntok) {
+        var r = rng();
+        var t = r - (r / _tok_n) * _tok_n;
+        if (t < 0) { t = 0 - t; }
+        var src = _toks + load64(_tok_off + t * 8);
+        var ln = load64(_tok_len + t * 8);
+        var j = 0;
+        while (j < ln) { store8(buf + o, load8(src + j)); o = o + 1; j = j + 1; }
+        k = k + 1;
+    }
+    store8(buf + o, 0);
+    return o;
+}
+
+# A random subject of n bytes over a small alphabet, so matches are common.
+fn gen_small_input(buf, n) {
+    var i = 0;
+    while (i < n) {
+        var r = rng();
+        var c = r - (r / 4) * 4;
+        if (c < 0) { c = 0 - c; }
+        var b = 97;
+        if (c == 1) { b = 98; }
+        if (c == 2) { b = 32; }
+        if (c == 3) { b = 10; }
+        store8(buf + i, b);
+        i = i + 1;
+    }
+    store8(buf + n, 0);
+    return 0;
+}
+
+# 1.1.0's search: an anchored run at each start offset in turn, over the whole
+# buffer (assertions see the same context). Returns start * 1000 + end, or -1.
+fn old_search(nfa, s, len) {
+    var i = 0;
+    while (i <= len) {
+        if (_re2_pike_exec(nfa, s, len, i, 1) >= 0) {
+            return i * 1000 + niyama_re2_group_end(nfa, 0);
+        }
+        i = i + 1;
+    }
+    return 0 - 1;
+}
+
+# The single-pass search, encoded as old_search's result.
+fn new_search(nfa, s) {
+    if (niyama_re2_search(nfa, s) < 0) { return 0 - 1; }
+    return niyama_re2_group_start(nfa, 0) * 1000 + niyama_re2_group_end(nfa, 0);
+}
+
+# Properties, for an ASCII subject (where the old per-byte loop and the new
+# per-codepoint seeds coincide):
+# 1. In each mode the single pass finds what the per-offset loop finds.
+# 2. The mode never moves the start (the set of match starts is the same),
+#    and the longest end is at least the leftmost-first end.
+fn diff_one(pat, s) {
+    var nf = niyama_re2_compile(pat);
+    if (nf == 0) { return 0; }
+    var nl = niyama_re2_compile_opts(pat, RE2_FLAG_LONGEST);
+    if (nl == 0) { _diff_bad = _diff_bad + 1; assert(0, pat); return 0; }
+    var len = strlen(s);
+    var f_new = new_search(nf, s);
+    var l_new = new_search(nl, s);
+    _diff_n = _diff_n + 1;
+    var f_old = old_search(nf, s, len);
+    if (f_old != f_new) { _diff_bad = _diff_bad + 1; assert_eq(f_new, f_old, pat); }
+    var l_old = old_search(nl, s, len);
+    if (l_old != l_new) { _diff_bad = _diff_bad + 1; assert_eq(l_new, l_old, pat); }
+    if (f_new < 0) {
+        if (l_new >= 0) { _diff_bad = _diff_bad + 1; assert_eq(l_new, f_new, pat); }
+        return 0;
+    }
+    if (l_new / 1000 != f_new / 1000) { _diff_bad = _diff_bad + 1; assert_eq(l_new, f_new, pat); }
+    elif (l_new < f_new) { _diff_bad = _diff_bad + 1; assert_eq(l_new, f_new, pat); }
+    return 0;
+}
+
 fn main() {
     alloc_init();
 
@@ -233,6 +346,21 @@ fn main() {
         iter = iter + 1;
     }
     assert(1, "200-iter-sweep-survived");
+
+    # 1.2.0 — the single-pass search against 1.1.0's algorithm, in both
+    # match modes. See diff_one.
+    _tok_init();
+    var dpat = alloc(256);
+    var din = alloc(64);
+    var diter = 0;
+    while (diter < 600) {
+        gen_tok_pat(dpat, (rng() & 7) + 1);
+        gen_small_input(din, rng() & 15);
+        diff_one(dpat, din);
+        diter = diter + 1;
+    }
+    assert_eq(_diff_bad, 0, "differential: no mismatch");
+    assert(_diff_n > 150, "differential: cases compared");
 
     return assert_summary();
 }

@@ -1,0 +1,58 @@
+# Repro for four niyama POSIX-semantics gaps, filed 2026-11-03 by kriya (coreutils-equivalent).
+# Issues: 2026-11-03-niyama-bre-gnu-operators-read-as-literals.md,
+#         2026-11-03-niyama-leftmost-first-not-posix-leftmost-longest.md,
+#         2026-11-03-niyama-bre-posix-literal-star-and-group-anchor.md,
+#         2026-11-03-niyama-bre-backreferences-have-a-consumer.md
+# Measured against niyama 1.1.0 (8df7fb3; the same code cyrius 6.7.18 folds). From the niyama repo root:
+#   cyrius build docs/development/issues/repros/2026-11-03-niyama-posix-gaps.cyr /tmp/ny && /tmp/ny
+# Each line prints the engine, pattern, subject, and either the compile error code or the match extent.
+include "lib/string.cyr"
+include "lib/fmt.cyr"
+include "lib/alloc.cyr"
+include "lib/io.cyr"
+include "lib/str.cyr"
+include "lib/syscalls.cyr"
+include "dist/niyama.cyr"
+
+fn pr(s): i64 { print(s, strlen(s)); return 0; }
+
+# engine 0 = bre, 1 = re2. Prints: pattern, subject, compile error, match position and extent.
+fn probe(engine, pat, s): i64 {
+    var nfa = 0;
+    var err = 0;
+    if (engine == 0) { nfa = niyama_bre_compile(pat); err = niyama_bre_last_error(); }
+    if (engine == 1) { nfa = niyama_re2_compile(pat); err = niyama_re2_last_error(); }
+    if (engine == 0) { pr("bre "); } else { pr("re2 "); }
+    pr("'"); pr(pat); pr("' on '"); pr(s); pr("': ");
+    if (nfa == 0) { pr("compile error "); fmt_int(err); println(""); return 0; }
+    var p = 0;
+    if (engine == 0) { p = niyama_bre_search(nfa, s); } else { p = niyama_re2_search(nfa, s); }
+    if (p < 0) { println("no match"); return 0; }
+    var gs = 0; var ge = 0;
+    if (engine == 0) { gs = niyama_bre_group_start(nfa, 0); ge = niyama_bre_group_end(nfa, 0); }
+    else { gs = niyama_re2_group_start(nfa, 0); ge = niyama_re2_group_end(nfa, 0); }
+    pr("match ["); fmt_int(gs); pr(","); fmt_int(ge); pr(") '");
+    var i = gs;
+    while (i < ge) { var c[2]; store8(&c, load8(s + i)); store8(&c + 1, 0); pr(&c); i = i + 1; }
+    println("'");
+    return 0;
+}
+
+println("== GNU BRE operators");
+probe(0, "a\\+b", "aab"); probe(0, "a\\+b", "a+b");
+probe(0, "a\\?b", "b");   probe(0, "a\\?b", "a?b");
+probe(0, "a\\|x", "x");   probe(0, "a\\|x", "a|x");
+probe(0, "\\w", "a");     probe(0, "\\w", "w");
+probe(0, "\\W", " ");     probe(0, "\\s", " ");  probe(0, "\\S", "a");
+probe(0, "\\bfoo", "foo bar"); probe(0, "\\bfoo", "bfoo"); probe(0, "o\\B", "foo");
+println("== leftmost-longest");
+probe(1, "a|ab", "ab"); probe(1, "x*|b", "b");
+probe(0, "a*\\(ab\\)*", "ab");
+println("== POSIX-literal * and ^");
+probe(0, "^*", "abc"); probe(0, "^*", "*abc");
+probe(0, "\\(*a\\)", "*a");
+probe(0, "*a", "*a");
+probe(0, "x\\(^a\\)", "x^a");
+println("== BRE backreference");
+probe(0, "\\(a\\)\\1", "aa");
+syscall(SYS_EXIT, 0);

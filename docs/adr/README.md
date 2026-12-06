@@ -31,3 +31,4 @@ Decisions about niyama — what we chose, the context, and the consequences we a
 - [0010 — Surface freeze for v1.0](0010-surface-freeze.md)
 - [0011 — Fold readiness and post-v1.0 fold trigger](0011-fold-readiness-and-trigger.md)
 - [0012 — pcre keeps its backtrack state on an explicit heap stack](0012-pcre-explicit-backtrack-stack.md)
+- [0013 — bre takes GNU operators and backreferences; bre and re2 match leftmost-longest in one pass](0013-bre-gnu-operators-backrefs-leftmost-longest.md)

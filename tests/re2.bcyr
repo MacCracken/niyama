@@ -31,6 +31,10 @@ var _input_short = 0;
 var _input_long = 0;
 var _input_email = 0;
 var _input_dos = 0;          # 200 'a's
+# 1.2.0 rows.
+var _nfa_long_line = 0;      # a.*b — the issue 2026-11-03 search-quadratic row
+var _nfa_alt_longest = 0;    # RE2_FLAG_LONGEST
+var _input_8k = 0;           # 8,000 'a', no 'b'
 
 # === Compile benches =================================================
 
@@ -97,6 +101,19 @@ fn fill_a(buf, n) {
     return 0;
 }
 
+# === 1.2.0 rows ======================================================
+
+# 1.1.0 restarted the run at every offset: 7.0 s per call for this row.
+fn bench_search_long_line_8k() {
+    return niyama_re2_search(_nfa_long_line, _input_8k);
+}
+
+# Leftmost-longest: the threads of the leftmost start run on past the first
+# accept.
+fn bench_search_alt_longest() {
+    return niyama_re2_search(_nfa_alt_longest, _input_long);
+}
+
 fn main() {
     alloc_init();
 
@@ -112,6 +129,10 @@ fn main() {
     _input_long   = "lorem ipsum dolor sit amet, consectetur adipiscing elit, sed do eiusmod tempor incididunt ut labore et dolore magna aliqua. needle alice42 cat dog fish in the middle. user@example.com sits at the end of this corpus.";
     _input_email  = "send mail to user@example.com please";
 
+    _nfa_long_line   = niyama_re2_compile("a.*b");
+    _nfa_alt_longest = niyama_re2_compile_opts("cat|dog|fish|needle( alice)?", RE2_FLAG_LONGEST);
+    _input_8k = alloc(8001);
+    fill_a(_input_8k, 8000);
     _input_dos = alloc(256);
     fill_a(_input_dos, 200);
 
@@ -157,6 +178,14 @@ fn main() {
     var d3 = bench_new("re2_dos_optional_chain (30a)");
     bench_run(d3, &b_dos_optional, 1000);
     vec_push(benches, d3);
+
+    var n1 = bench_new("re2_search_long_line_8k");
+    bench_run(n1, &bench_search_long_line_8k, 100);
+    vec_push(benches, n1);
+
+    var n2 = bench_new("re2_search_alt_longest");
+    bench_run(n2, &bench_search_alt_longest, 1000);
+    vec_push(benches, n2);
 
     bench_report_all(benches);
     return 0;

@@ -1,7 +1,21 @@
 # 0009 — bre / vim backref `\1`-`\9`: review + exposure surface
 
-**Status**: Accepted
+**Status**: Accepted — **bre half superseded by [ADR 0013](0013-bre-gnu-operators-backrefs-leftmost-longest.md)** (1.2.0); the vim and re2 halves stand
 **Date**: 2026-05-05
+
+> **Update 2026-12-05 (1.2.0)** — this ADR's bre decision rested first on
+> "no identified bre consumer with a hard backref need". kriya is one: its
+> POSIX `grep`, `nl -b p` and `find -regex` compile through `niyama_bre`
+> (issue `docs/development/issues/2026-11-03-niyama-bre-backreferences-have-a-consumer.md`).
+> ADR 0013 takes Option A for bre — a step-limited backtracking fallback
+> used only by patterns containing `\N` — with the exposure surface this ADR
+> lays out: `BRE_OP_BACKREF`, a has-backref flag, `niyama_bre_set_step_limit`
+> / `niyama_bre_last_step_count`, and code 2 reserved. Two departures from
+> that sketch: an out-of-range or not-yet-closed reference is
+> `BRE_E_BAD_BACKREF = 5` (it also covers `\(a\1\)` and sibling branches,
+> which glibc rejects), and an exhausted budget fails closed with
+> `BRE_E_STEP_LIMIT = 6` rather than an indistinguishable "no match". vim
+> still refuses backreferences; re2 always will.
 
 ## Context
 

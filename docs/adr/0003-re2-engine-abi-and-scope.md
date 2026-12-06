@@ -3,6 +3,15 @@
 **Status**: Accepted
 **Date**: 2026-05-03
 
+> **Update 2026-12-05 (1.2.0)** — through 1.1.0 `niyama_re2_search_at`
+> restarted an anchored Pike run at every start offset, so a search was
+> O(L² × m) and broke this ADR's linear-time promise on long lines (`a.*b`
+> over 8,000 bytes: 7 s). It is now one O(L × m) pass
+> ([ADR 0013](0013-bre-gnu-operators-backrefs-leftmost-longest.md)). The same
+> ADR adds `niyama_re2_compile_opts(pat, flags)` with
+> `RE2_FLAG_LONGEST` (leftmost-longest, Google RE2's `longest_match`) and
+> `RE2_E_INVALID_FLAGS = 9`; the default stays leftmost-first.
+
 ## Context
 
 M2 ships niyama's second engine: re2 — a Thompson-NFA / Pike-matcher

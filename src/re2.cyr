@@ -19,6 +19,7 @@
 #
 # Public API (mirrors niyama_bre_* per ADR 0002):
 #   niyama_re2_compile(pat)       -> opaque NFA pointer or 0 on error
+#   niyama_re2_compile_opts(pat, flags) -> same, with RE2_FLAG_* (1.2.0)
 #   niyama_re2_match(nfa, s)      -> 1 if anchored match, else 0
 #   niyama_re2_search(nfa, s)     -> first match offset, or -1
 #   niyama_re2_search_at(...)     -> first match offset starting at `from`
@@ -37,6 +38,14 @@
 # require `(?m)`; dot-matches-newline requires `(?s)`. Pre-v0.7.0
 # implementations were silently loose; this is a documented change
 # pre-surface-freeze (M5).
+#
+# Match semantics: leftmost-first by default, as RE2 — the leftmost match,
+# and among those the first in priority order (alternatives left to right,
+# greedy quantifiers longest-first). 1.2.0 adds RE2_FLAG_LONGEST, Google RE2's
+# `longest_match` option: the leftmost match, and among those the longest, as
+# POSIX ERE requires (docs/adr/0013-bre-gnu-operators-backrefs-leftmost-
+# longest.md). Lazy quantifiers then change only group extents. A search is one
+# O(N × M) pass either way (1.2.0; it restarted at every offset before).
 #
 # Precondition: alloc_init() must have been called.
 #
@@ -92,6 +101,7 @@ var RE2_OFF_MATCH_END   = 48;
 var RE2_OFF_SAVES       = 56;   # 20 × 8 = 160 bytes (covers up to 215)
 var RE2_OFF_NAMES_OFF   = 216;
 var RE2_OFF_NAME_COUNT  = 224;
+var RE2_OFF_FLAGS       = 232;  # 1.2.0 — RE2_FLAG_* the NFA was compiled with
 
 var RE2_MAX_INSTRS  = 4096;
 var RE2_MAX_CLASSES = 64;
@@ -111,6 +121,10 @@ var RE2_E_RECURSION_UNSUPPORTED = 5;  # (?R) (?P>name) — non-regular
 var RE2_E_TOO_LARGE             = 6;
 var RE2_E_DUPLICATE_NAME        = 7;  # v0.7.0: (?<x>...)(?<x>...)
 var RE2_E_BAD_PROPERTY          = 8;  # v0.8.0: \p{Xy} unrecognized name
+var RE2_E_INVALID_FLAGS         = 9;  # 1.2.0: compile_opts flag bit unknown
+
+# 1.2.0 — niyama_re2_compile_opts flags.
+var RE2_FLAG_LONGEST = 1;   # leftmost-longest instead of leftmost-first
 
 # === Compile-time globals ============================================
 
@@ -164,6 +178,15 @@ var _re2_m_saves = 0;
 var _re2_m_msaves = 0;
 # v0.8.0 — scratch slot for stdlib _uc_decode_utf8 codepoint output.
 var _re2_m_cp_slot = 0;
+# 1.2.0 — the save slots a search seeds each new start with: all -1, and never
+# left otherwise (_re2_add_thread restores every SAVE it makes on the way back).
+var _re2_m_seed = 0;
+# 1.2.0 — save slots a thread carries in the running search: 2 per group plus
+# group 0. Through 1.1.0 every thread step copied all RE2_MAX_SAVES (20), which
+# for a pattern with no group was 18 dead slots per copy, several copies per
+# byte. Slots at or past this count are never written by the program's SAVEs,
+# and stay -1 in the published result.
+var _re2_m_nsaves = 20;
 
 fn _re2_lazy_init(): i64 {
     _nfa_init();
@@ -176,16 +199,13 @@ fn _re2_lazy_init(): i64 {
     _re2_m_saves   = alloc(RE2_MAX_SAVES * 8);
     _re2_m_msaves  = alloc(RE2_MAX_SAVES * 8);
     _re2_m_cp_slot = alloc(8);
-    var i = 0;
-    while (i < RE2_MAX_INSTRS) {
-        store64(_re2_m_lastgen + i * 8, 0);
-        i = i + 1;
-    }
+    _re2_m_seed    = alloc(RE2_MAX_SAVES * 8);
     # v1.0.9 — alloc() returns 0 on exhaustion (lib/alloc.cyr). Every pointer
     # above is dereferenced unconditionally by the compiler and matcher, so an
     # unchecked 0 turned heap exhaustion into a write to the NULL page. Bail
     # WITHOUT setting the init flag, so a later call retries rather than
-    # running on half-initialised state.
+    # running on half-initialised state. (1.2.0: the checks now come before the
+    # first store through these pointers, not after it.)
     if (_re2_m_cur == 0) { _re2_err = RE2_E_TOO_LARGE; return 0; }
     if (_re2_m_next == 0) { _re2_err = RE2_E_TOO_LARGE; return 0; }
     if (_re2_m_lastgen == 0) { _re2_err = RE2_E_TOO_LARGE; return 0; }
@@ -194,6 +214,17 @@ fn _re2_lazy_init(): i64 {
     if (_re2_m_saves == 0) { _re2_err = RE2_E_TOO_LARGE; return 0; }
     if (_re2_m_msaves == 0) { _re2_err = RE2_E_TOO_LARGE; return 0; }
     if (_re2_m_cp_slot == 0) { _re2_err = RE2_E_TOO_LARGE; return 0; }
+    if (_re2_m_seed == 0) { _re2_err = RE2_E_TOO_LARGE; return 0; }
+    var i = 0;
+    while (i < RE2_MAX_INSTRS) {
+        store64(_re2_m_lastgen + i * 8, 0);
+        i = i + 1;
+    }
+    var j = 0;
+    while (j < RE2_MAX_SAVES) {
+        store64(_re2_m_seed + j * 8, 0 - 1);
+        j = j + 1;
+    }
     _re2_m_init = 1;
     _re2_m_gen = 1;
     return 0;
@@ -1088,11 +1119,15 @@ fn _re2_parse_alt(): i64 {
 
 fn niyama_re2_compile(pat): i64 {
     _re2_lazy_init();
+    # 1.2.0 — a failed lazy init used to be overwritten by the
+    # `_re2_err = RE2_E_OK` below, and the compile then ran on null scratch.
+    if (_re2_m_init == 0) { _re2_last_err = RE2_E_TOO_LARGE; return 0; }
     var n = strlen(pat);
     var instr_bytes = RE2_MAX_INSTRS * 16;
     var class_bytes = RE2_MAX_CLASSES * 32;
     var name_bytes  = RE2_MAX_NAMES * RE2_NAME_SLOT_SIZE;
     var nfa = alloc(RE2_NFA_HEADER_SIZE + instr_bytes + class_bytes + name_bytes);
+    if (nfa == 0) { _re2_last_err = RE2_E_TOO_LARGE; return 0; }
     var instrs = nfa + RE2_NFA_HEADER_SIZE;
     var classes = instrs + instr_bytes;
     var names = classes + class_bytes;
@@ -1143,7 +1178,21 @@ fn niyama_re2_compile(pat): i64 {
     store64(nfa + RE2_OFF_CLASS_COUNT, _re2_class_n);
     store64(nfa + RE2_OFF_CAPTURES,    _re2_capture_n);
     store64(nfa + RE2_OFF_NAME_COUNT,  _re2_name_n);
+    store64(nfa + RE2_OFF_FLAGS,       0);
     _re2_last_err = RE2_E_OK;
+    return nfa;
+}
+
+# 1.2.0 — compile with RE2_FLAG_* options. RE2_FLAG_LONGEST selects
+# leftmost-longest matching (Google RE2's `longest_match`; POSIX ERE's rule)
+# for every match and search on the returned NFA. An unknown flag bit is
+# RE2_E_INVALID_FLAGS, not ignored. Flags 0 is niyama_re2_compile.
+fn niyama_re2_compile_opts(pat, flags): i64 {
+    if (flags < 0) { _re2_last_err = RE2_E_INVALID_FLAGS; return 0; }
+    if (flags > RE2_FLAG_LONGEST) { _re2_last_err = RE2_E_INVALID_FLAGS; return 0; }
+    var nfa = niyama_re2_compile(pat);
+    if (nfa == 0) { return 0; }
+    store64(nfa + RE2_OFF_FLAGS, flags);
     return nfa;
 }
 
@@ -1182,7 +1231,7 @@ fn _re2_class_get_at(class_base, ci, c): i64 {
 # silently corrupted captures for that one opcode.
 fn _re2_thread_saves_to(list_base, ti, dst): i64 {
     var k = 0;
-    while (k < RE2_MAX_SAVES) {
+    while (k < _re2_m_nsaves) {
         var v = load64(list_base + 8 + ti * 168 + 8 + k * 8);
         store64(dst + k * 8, v);
         k = k + 1;
@@ -1252,7 +1301,7 @@ fn _re2_add_thread(list_base, pc, input, input_len, pos, saves, instrs): i64 {
         var n = load64(list_base);
         store64(list_base + 8 + n * 168, pc);
         var k = 0;
-        while (k < RE2_MAX_SAVES) {
+        while (k < _re2_m_nsaves) {
             var v = load64(saves + k * 8);
             store64(list_base + 8 + n * 168 + 8 + k * 8, v);
             k = k + 1;
@@ -1262,17 +1311,54 @@ fn _re2_add_thread(list_base, pc, input, input_len, pos, saves, instrs): i64 {
     return 0;
 }
 
-fn _re2_pike_run(nfa, input, input_len, start_pos): i64 {
+# 1.2.0 — the ASCII byte every match must start with, or -1. When the
+# program is SAVEs and then a CHAR below 128, a search with no live thread can
+# skip straight to the next occurrence of that byte. An ASCII byte is never
+# inside a UTF-8 sequence, so the skip lands where a codepoint step would.
+fn _re2_first_byte(nfa, instrs): i64 {
+    var n = load64(nfa + RE2_OFF_INSTR_COUNT);
+    var pc = 0;
+    while (pc < n) {
+        var w0 = load64(instrs + pc * 16);
+        var op = w0 & 0xFF;
+        if (op == RE2_OP_CHAR) {
+            var c = (w0 >> 8) & 0xFF;
+            if (c < 128) { return c; }
+            return 0 - 1;
+        }
+        if (op != RE2_OP_SAVE) { return 0 - 1; }
+        pc = pc + 1;
+    }
+    return 0 - 1;
+}
+
+# 1.2.0 — one Pike pass over the subject, from `from` to the end. Returns the
+# start of the match, or -1.
+#
+# Through 1.1.0 a search restarted an anchored Pike run at every byte offset,
+# and each run could scan to the end, so one search was O(L^2 * m): 7 s for
+# `a.*b` over 8,000 'a' (issue 2026-11-03 search-quadratic), on the engine
+# whose contract is linear time on untrusted input (ADR 0003). Now a thread for
+# the program start is seeded at each step, behind every live thread, so the
+# whole search is one O(L * m) pass, as in RE2. Seeds stop once a match is
+# found; with `anchored` only `from` is seeded. Seeds land on codepoint
+# boundaries, so a match no longer starts inside a UTF-8 sequence (the old loop
+# tried every byte offset).
+#
+# Leftmost-first (default): a thread's priority is its place in the list, and
+# earlier starts sit ahead of later ones, so the first MATCH in list order cuts
+# every thread behind it, as through 1.1.0.
+#
+# Leftmost-longest (RE2_FLAG_LONGEST; issue 2026-11-03 leftmost-first): a MATCH
+# becomes the best if it starts earlier (save slot 0), or starts the same and
+# ends later. Threads run on until all that could beat it have died; a thread
+# that started after the best is dropped. Same rule as bre's matcher.
+fn _re2_pike_exec(nfa, input, input_len, from, anchored): i64 {
     _re2_lazy_init();
     var instrs = nfa + load64(nfa + RE2_OFF_INSTRS_OFF);
     var class_base = nfa + load64(nfa + RE2_OFF_CLASSES_OFF);
-    var matched = 0 - 1;
+    var longest = load64(nfa + RE2_OFF_FLAGS) & RE2_FLAG_LONGEST;
     var saves_scratch = _re2_m_saves;
-    var k = 0;
-    while (k < RE2_MAX_SAVES) {
-        store64(saves_scratch + k * 8, 0 - 1);
-        k = k + 1;
-    }
     var match_saves = _re2_m_msaves;
     var k2 = 0;
     while (k2 < RE2_MAX_SAVES) {
@@ -1283,11 +1369,47 @@ fn _re2_pike_run(nfa, input, input_len, start_pos): i64 {
     var nxt = _re2_m_next;
     store64(cur, 0);
     store64(nxt, 0);
+    _re2_m_nsaves = load64(nfa + RE2_OFF_CAPTURES) * 2 + 2;
+    var first = 0 - 1;
+    if (anchored == 0) { first = _re2_first_byte(nfa, instrs); }
+    var best_start = 0 - 1;
+    var best_end = 0 - 1;
+    var seeding = 1;
+    var pos = from;
     _re2_m_gen = _re2_m_gen + 1;
-    _re2_add_thread(cur, 0, input, input_len, start_pos, saves_scratch, instrs);
-    var pos = start_pos;
     var done = 0;
     while (done == 0) {
+        if (seeding == 1) {
+            if (first >= 0) {
+                if (load64(cur) == 0) {
+                    # Nothing alive: the next match starts at a `first` byte.
+                    var p2 = pos;
+                    var scan = 1;
+                    while (scan == 1) {
+                        if (p2 >= input_len) { scan = 0; }
+                        elif (load8(input + p2) == first) { scan = 0; }
+                        else { p2 = p2 + 1; }
+                    }
+                    if (p2 != pos) {
+                        pos = p2;
+                        # The dedup marks of this generation were made at the
+                        # old position.
+                        _re2_m_gen = _re2_m_gen + 1;
+                    }
+                }
+            }
+            # A seed at a byte other than `first` dies at its first CHAR, so
+            # skip planting it.
+            var plant = 1;
+            if (first >= 0) {
+                if (pos >= input_len) { plant = 0; }
+                elif (load8(input + pos) != first) { plant = 0; }
+            }
+            if (plant == 1) {
+                _re2_add_thread(cur, 0, input, input_len, pos, _re2_m_seed, instrs);
+            }
+            if (anchored == 1) { seeding = 0; }
+        }
         # v0.8.0 — codepoint-stepped: decode UTF-8 cp + step here so
         # all consumers schedule successors at pos + step (not pos + 1).
         # ASCII inputs give step = 1, behavior identical to byte-stepping.
@@ -1309,91 +1431,115 @@ fn _re2_pike_run(nfa, input, input_len, start_pos): i64 {
         var n_cur = load64(cur);
         var ti = 0;
         while (ti < n_cur) {
-            var pc = load64(cur + 8 + ti * 168);
-            var iw0 = load64(instrs + pc * 16);
-            var iop = iw0 & 0xFF;
-            if (iop == RE2_OP_MATCH) {
-                matched = pos;
-                _re2_thread_saves_to(cur, ti, match_saves);
-                ti = n_cur;
+            var tb = cur + 8 + ti * 168;
+            var live = 1;
+            if (best_end >= 0) {
+                if (load64(tb + 8) > best_start) { live = 0; }
             }
-            elif (iop == RE2_OP_CHAR) {
-                var want = (iw0 >> 8) & 0xFF;
-                if (c >= 0 && c == want) {
-                    _re2_thread_saves_to(cur, ti, saves_scratch);
-                    _re2_add_thread(nxt, pc + 1, input, input_len, pos + step, saves_scratch, instrs);
+            if (live == 1) {
+                var pc = load64(tb);
+                var iw0 = load64(instrs + pc * 16);
+                var iop = iw0 & 0xFF;
+                if (iop == RE2_OP_MATCH) {
+                    var ts = load64(tb + 8);
+                    if (longest == 0) {
+                        best_start = ts;
+                        best_end = pos;
+                        _re2_thread_saves_to(cur, ti, match_saves);
+                        ti = n_cur;
+                    } else {
+                        var better = 0;
+                        if (best_end < 0) { better = 1; }
+                        elif (ts < best_start) { better = 1; }
+                        elif (ts == best_start) {
+                            if (pos > best_end) { better = 1; }
+                        }
+                        if (better == 1) {
+                            best_start = ts;
+                            best_end = pos;
+                            _re2_thread_saves_to(cur, ti, match_saves);
+                        }
+                    }
+                    seeding = 0;
                 }
-            }
-            elif (iop == RE2_OP_UCHAR) {
-                # v0.8.0 — codepoint literal match.
-                var u_want = (iw0 >> 32) & 0x1FFFFF;
-                if (cp >= 0 && cp == u_want) {
-                    _re2_thread_saves_to(cur, ti, saves_scratch);
-                    _re2_add_thread(nxt, pc + 1, input, input_len, pos + step, saves_scratch, instrs);
-                }
-            }
-            elif (iop == RE2_OP_UCHAR_CI) {
-                # v0.8.0 — case-insensitive codepoint literal via stdlib
-                # unicode_to_lower. Stored cp is already folded.
-                var uci_want = (iw0 >> 32) & 0x1FFFFF;
-                if (cp >= 0) {
-                    var cp_fold = unicode_to_lower(cp);
-                    if (cp_fold == uci_want) {
+                elif (iop == RE2_OP_CHAR) {
+                    var want = (iw0 >> 8) & 0xFF;
+                    if (c >= 0 && c == want) {
                         _re2_thread_saves_to(cur, ti, saves_scratch);
                         _re2_add_thread(nxt, pc + 1, input, input_len, pos + step, saves_scratch, instrs);
                     }
                 }
-            }
-            elif (iop == RE2_OP_CHAR_CI) {
-                # v0.7.0 — case-insensitive char compare (ASCII fold).
-                # The stored byte is already lower-cased; fold the input.
-                var want_ci = (iw0 >> 8) & 0xFF;
-                if (c >= 0) {
-                    var c_fold = c;
-                    if (c >= 65 && c <= 90) { c_fold = c + 32; }
-                    if (c_fold == want_ci) {
+                elif (iop == RE2_OP_UCHAR) {
+                    # v0.8.0 — codepoint literal match.
+                    var u_want = (iw0 >> 32) & 0x1FFFFF;
+                    if (cp >= 0 && cp == u_want) {
                         _re2_thread_saves_to(cur, ti, saves_scratch);
                         _re2_add_thread(nxt, pc + 1, input, input_len, pos + step, saves_scratch, instrs);
                     }
                 }
-            }
-            elif (iop == RE2_OP_ANY) {
-                if (c >= 0) {
-                    _re2_thread_saves_to(cur, ti, saves_scratch);
-                    _re2_add_thread(nxt, pc + 1, input, input_len, pos + step, saves_scratch, instrs);
-                }
-            }
-            elif (iop == RE2_OP_ANY_NONL) {
-                # v0.7.0 — strict default `.` excludes \n.
-                if (c >= 0 && c != 10) {
-                    _re2_thread_saves_to(cur, ti, saves_scratch);
-                    _re2_add_thread(nxt, pc + 1, input, input_len, pos + step, saves_scratch, instrs);
-                }
-            }
-            elif (iop == RE2_OP_CLASS || iop == RE2_OP_NCLASS) {
-                if (c >= 0) {
-                    var ci = (iw0 >> 8) & 0xFF;
-                    var hit = _re2_class_get_at(class_base, ci, c);
-                    if (iop == RE2_OP_NCLASS) {
-                        if (hit == 1) { hit = 0; } else { hit = 1; }
+                elif (iop == RE2_OP_UCHAR_CI) {
+                    # v0.8.0 — case-insensitive codepoint literal via stdlib
+                    # unicode_to_lower. Stored cp is already folded.
+                    var uci_want = (iw0 >> 32) & 0x1FFFFF;
+                    if (cp >= 0) {
+                        var cp_fold = unicode_to_lower(cp);
+                        if (cp_fold == uci_want) {
+                            _re2_thread_saves_to(cur, ti, saves_scratch);
+                            _re2_add_thread(nxt, pc + 1, input, input_len, pos + step, saves_scratch, instrs);
+                        }
                     }
-                    if (hit == 1) {
+                }
+                elif (iop == RE2_OP_CHAR_CI) {
+                    # v0.7.0 — case-insensitive char compare (ASCII fold).
+                    # The stored byte is already lower-cased; fold the input.
+                    var want_ci = (iw0 >> 8) & 0xFF;
+                    if (c >= 0) {
+                        var c_fold = c;
+                        if (c >= 65 && c <= 90) { c_fold = c + 32; }
+                        if (c_fold == want_ci) {
+                            _re2_thread_saves_to(cur, ti, saves_scratch);
+                            _re2_add_thread(nxt, pc + 1, input, input_len, pos + step, saves_scratch, instrs);
+                        }
+                    }
+                }
+                elif (iop == RE2_OP_ANY) {
+                    if (c >= 0) {
                         _re2_thread_saves_to(cur, ti, saves_scratch);
                         _re2_add_thread(nxt, pc + 1, input, input_len, pos + step, saves_scratch, instrs);
                     }
                 }
-            }
-            elif (iop == RE2_OP_UPROP || iop == RE2_OP_NUPROP) {
-                # v0.8.0 — \p{NAME} / \P{NAME} via stdlib unicode_category.
-                if (cp >= 0) {
-                    var u_mask = (iw0 >> 32) & 0x3FFFFFFF;
-                    var u_hit = _uprops_test(cp, u_mask);
-                    if (iop == RE2_OP_NUPROP) {
-                        if (u_hit == 1) { u_hit = 0; } else { u_hit = 1; }
-                    }
-                    if (u_hit == 1) {
+                elif (iop == RE2_OP_ANY_NONL) {
+                    # v0.7.0 — strict default `.` excludes \n.
+                    if (c >= 0 && c != 10) {
                         _re2_thread_saves_to(cur, ti, saves_scratch);
                         _re2_add_thread(nxt, pc + 1, input, input_len, pos + step, saves_scratch, instrs);
+                    }
+                }
+                elif (iop == RE2_OP_CLASS || iop == RE2_OP_NCLASS) {
+                    if (c >= 0) {
+                        var ci = (iw0 >> 8) & 0xFF;
+                        var hit = _re2_class_get_at(class_base, ci, c);
+                        if (iop == RE2_OP_NCLASS) {
+                            if (hit == 1) { hit = 0; } else { hit = 1; }
+                        }
+                        if (hit == 1) {
+                            _re2_thread_saves_to(cur, ti, saves_scratch);
+                            _re2_add_thread(nxt, pc + 1, input, input_len, pos + step, saves_scratch, instrs);
+                        }
+                    }
+                }
+                elif (iop == RE2_OP_UPROP || iop == RE2_OP_NUPROP) {
+                    # v0.8.0 — \p{NAME} / \P{NAME} via stdlib unicode_category.
+                    if (cp >= 0) {
+                        var u_mask = (iw0 >> 32) & 0x3FFFFFFF;
+                        var u_hit = _uprops_test(cp, u_mask);
+                        if (iop == RE2_OP_NUPROP) {
+                            if (u_hit == 1) { u_hit = 0; } else { u_hit = 1; }
+                        }
+                        if (u_hit == 1) {
+                            _re2_thread_saves_to(cur, ti, saves_scratch);
+                            _re2_add_thread(nxt, pc + 1, input, input_len, pos + step, saves_scratch, instrs);
+                        }
                     }
                 }
             }
@@ -1403,23 +1549,25 @@ fn _re2_pike_run(nfa, input, input_len, start_pos): i64 {
         cur = nxt;
         nxt = swap;
         store64(nxt, 0);
-        if (pos > input_len) { done = 1; }
-        elif (load64(cur) == 0) { done = 1; }
-        else { pos = pos + step; }
+        if (pos >= input_len) { done = 1; }
+        elif (seeding == 0) {
+            if (load64(cur) == 0) { done = 1; }
+        }
+        if (done == 0) { pos = pos + step; }
     }
-    if (matched >= 0) {
+    if (best_end >= 0) {
         var ks5 = 0;
         while (ks5 < RE2_MAX_SAVES) {
             store64(nfa + RE2_OFF_SAVES + ks5 * 8, load64(match_saves + ks5 * 8));
             ks5 = ks5 + 1;
         }
-        store64(nfa + RE2_OFF_MATCH_START, load64(match_saves));
-        store64(nfa + RE2_OFF_MATCH_END,   matched);
-    } else {
-        store64(nfa + RE2_OFF_MATCH_START, 0 - 1);
-        store64(nfa + RE2_OFF_MATCH_END,   0 - 1);
+        store64(nfa + RE2_OFF_MATCH_START, best_start);
+        store64(nfa + RE2_OFF_MATCH_END,   best_end);
+        return best_start;
     }
-    return matched;
+    store64(nfa + RE2_OFF_MATCH_START, 0 - 1);
+    store64(nfa + RE2_OFF_MATCH_END,   0 - 1);
+    return 0 - 1;
 }
 
 # === Public API ======================================================
@@ -1427,7 +1575,7 @@ fn _re2_pike_run(nfa, input, input_len, start_pos): i64 {
 fn niyama_re2_match(nfa, s): i64 {
     if (nfa == 0) { return 0; }
     var len = strlen(s);
-    var r = _re2_pike_run(nfa, s, len, 0);
+    var r = _re2_pike_exec(nfa, s, len, 0, 1);
     if (r >= 0) { return 1; }
     return 0;
 }
@@ -1444,13 +1592,10 @@ fn niyama_re2_search_at(nfa, s, len, from): i64 {
     # value walked the matcher backwards off the front of the subject buffer.
     if (from < 0) { return 0 - 1; }
     if (len < 0) { return 0 - 1; }
-    var i = from;
-    while (i <= len) {
-        var r = _re2_pike_run(nfa, s, len, i);
-        if (r >= 0) { return i; }
-        i = i + 1;
-    }
-    return 0 - 1;
+    # 1.2.0 — past the end there is nothing to search. The old per-offset loop
+    # never ran there; the single pass would seed a thread beyond the subject.
+    if (from > len) { return 0 - 1; }
+    return _re2_pike_exec(nfa, s, len, from, 0);
 }
 
 fn niyama_re2_group_start(nfa, n): i64 {

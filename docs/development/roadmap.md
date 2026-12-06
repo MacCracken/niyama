@@ -7,7 +7,7 @@
 > consumers) in [`state.md`](state.md). **When an item ships, delete it
 > here**; its CHANGELOG entry is the record.
 >
-> Last swept: 2026-10-08, at v1.1.0.
+> Last swept: 2026-12-05, at v1.2.0.
 
 ## Where niyama is
 
@@ -20,8 +20,9 @@ each kind of change can land:
 
 | Change | Lands in | Rule |
 |---|---|---|
-| Bug fix, hardening, toolchain pin bump | **This repo** (v1.x) — then `dist/niyama.cyr`, then cyrius stdlib's next refold | No new entry points, error codes or opcodes; no behaviour change beyond the fix |
-| Additive surface growth | **cyrius stdlib's `lib/niyama.cyr`**, not this repo | New symbols at the next free slot; existing values immutable (ADR 0010 § Post-fold) |
+| Bug fix, hardening, toolchain pin bump | **This repo** (v1.x patch) — then `dist/niyama.cyr`, then cyrius stdlib's next refold | No new entry points, error codes or opcodes; no behaviour change beyond the fix |
+| Additive surface or changed answers a consumer needs | **This repo** as a v1.x **minor**, with an ADR; cyrius re-vendors the fold byte-identical from the tag | Precedents: 1.1.0 (changed pcre answers, ADR 0012), 1.2.0 (bre/re2 surface, ADR 0013). New symbols at the next free slot; existing values immutable |
+| Additive surface growth with no niyama-side consumer | **cyrius stdlib's `lib/niyama.cyr`** | New symbols at the next free slot; existing values immutable (ADR 0010 § Post-fold) |
 | Anything additive-only cannot express | niyama **v2.0** — new namespace | Speculative; v1.x consumers unaffected |
 
 ## Maintenance — v1.x open items
@@ -39,13 +40,36 @@ each kind of change can land:
   without doc comments. Document the functions and clear the lint set, or
   record which findings are accepted so a non-zero exit means something
   new; then CI's advisory lint step can gate too.
-- **Every engine's compile trusts its allocations.** `niyama_<engine>_compile`
-  dereferences its `alloc()`'d NFA unchecked in all four regex engines
-  (`bre.cyr:695`, `re2.cyr:1095`, `pcre.cyr:1751`, `vim.cyr:1153`), and
-  bre / re2 / vim do not check that their lazy init succeeded (pcre does
-  since 1.1.0). Heap exhaustion becomes a write to the NULL page instead of
-  `*_E_TOO_LARGE`, the 1.0.9 C10 class. Found during 1.1.0; the same
-  one-line refusal in each engine, with a test under a capped allocator.
+- **pcre and vim compile trust their allocations.** `niyama_pcre_compile`
+  and `niyama_vim_compile` dereference their `alloc()`'d NFA unchecked
+  (`pcre.cyr:1751`, `vim.cyr:1153`), and vim does not check that its lazy
+  init succeeded. Heap exhaustion becomes a write to the NULL page instead
+  of `*_E_TOO_LARGE`, the 1.0.9 C10 class. bre and re2 refuse both since
+  1.2.0; the same one-line refusal in the other two, with a test under a
+  capped allocator.
+- **vim's search is quadratic in line length.** `niyama_vim_search_at`
+  still restarts an anchored Pike run at every start offset — the loop
+  bre and re2 had through 1.1.0 (issue 2026-11-03 search-quadratic). Port
+  their single pass ([ADR 0013](../adr/0013-bre-gnu-operators-backrefs-leftmost-longest.md)
+  § 4, [architecture 005](../architecture/005-pike-thread-order-is-start-order.md)),
+  with the same differential against the per-offset answer. cyim is the
+  consumer.
+- **POSIX subexpression rules in bre** (and re2 under `RE2_FLAG_LONGEST`).
+  Group extents among equal-length matches are the first in priority
+  order, not POSIX's subexpression leftmost-longest; and the backreference
+  matcher lets an extra empty iteration, or an optional `\{n,m\}` copy,
+  match empty, where XBD 9.3.6 forbids a null repetition that is neither
+  the only match nor needed for the minimum. Only the second changes an
+  overall extent, and only for a backreference to a group repeated with a
+  nullable body: `\([ab]*\)\+\1\{1,2\}` over `abaab` matches 5 bytes
+  (POSIX: 4; glibc: 0). The issue that asked for leftmost-longest named
+  sub-match extents as its second step. ADR 0013 § Consequences.
+- **bre / re2 constant factor against GNU grep.** After 1.2.0's single
+  pass and first-byte skip, the 300,000-line fixture runs `line.*005` in
+  1.4 s (GNU grep 3.12: 40 ms) — what remains is per-thread work, not the
+  algorithm. A required-literal prefilter (not just a leading byte) or a
+  lazily built DFA for patterns without captures are the known next steps;
+  measure with `docs/benchmarks.md` § v1.2.0's fixture harness.
 - **pcre backreference inside its own group.** A `\N` read while group N
   is open sees the current iteration's start with the previous iteration's
   end; when that span is negative the backreference moves the position
@@ -88,16 +112,16 @@ niyama-the-repo by accident.
   group at the same position fails that branch
   ([ADR 0012](../adr/0012-pcre-explicit-backtrack-stack.md)); a new error
   code is additive surface, so it would land in cyrius stdlib.
-- `_compile_opts` for bre / re2 / pcre (review A2; only fuzzy and vim have
-  it).
+- `_compile_opts` for bre / pcre (review A2; fuzzy and vim have it, and
+  re2 since 1.2.0 for `RE2_FLAG_LONGEST`).
 - `\A` / `\z` / `\Z` absolute anchors (review G4). Strict-default `^` / `$`
   already behave as `\A` / `\z`; `\Z` has no exact equivalent.
 - Numeric `(?N)` recursion syntax (pcre has `(?R)` and `(?P>NAME)`).
 - vim mid-pattern mode switching (`\v` `\m` `\M` `\V`) and vim's `\X`
   escape set ([ADR 0006](../adr/0006-vim-engine-abi-and-scope.md)).
 
-**Never** — bre backref is permanently out of scope, pre- and post-fold
-(ADR 0009); re2 is structurally backref-free (ADR 0003).
+**Never** — re2 is structurally backref-free (ADR 0003). (bre took
+backreferences in 1.2.0, ADR 0013, when kriya needed them.)
 
 ## niyama v2.0 — speculative
 

@@ -31,6 +31,14 @@ var _input_long   = 0;  # ~512 byte input
 var _input_quant  = 0;
 var _input_anchor = 0;
 var _input_group  = 0;
+# 1.2.0 rows.
+var _nfa_long_line = 0;     # a.*b — the issue 2026-11-03 search-quadratic row
+var _nfa_alt = 0;
+var _nfa_gnu_word = 0;
+var _nfa_backref = 0;
+var _nfa_backref_word = 0;
+var _input_8k = 0;          # 8,000 'a', no 'b'
+var _input_words = 0;
 
 # === Compile benches ==================================================
 
@@ -88,6 +96,33 @@ fn bench_search_group() {
     return niyama_bre_search(_nfa_group, _input_group);
 }
 
+# === 1.2.0 rows ======================================================
+
+# 1.1.0 restarted the run at every offset: 6.8 s per call for this row.
+fn bench_search_long_line_8k() {
+    return niyama_bre_search(_nfa_long_line, _input_8k);
+}
+
+# `\|` (1.2.0): three branches over the long input.
+fn bench_search_alternation() {
+    return niyama_bre_search(_nfa_alt, _input_long);
+}
+
+# `\b`, `\w`, `\+` (1.2.0) over the long input.
+fn bench_search_gnu_word() {
+    return niyama_bre_search(_nfa_gnu_word, _input_long);
+}
+
+# The backreference matcher (ADR 0013).
+fn bench_backref_doubled() {
+    return niyama_bre_search(_nfa_backref, _input_long);
+}
+
+# A doubled word, `\<\([a-z]\+\) \1\>`, on the backreference matcher.
+fn bench_backref_repeated_word() {
+    return niyama_bre_search(_nfa_backref_word, _input_words);
+}
+
 fn main() {
     alloc_init();
 
@@ -98,12 +133,22 @@ fn main() {
     _nfa_quantifier  = niyama_bre_compile("a\\{3,5\\}");
     _nfa_anchored    = niyama_bre_compile("^needle");
     _nfa_group       = niyama_bre_compile("\\(foo\\).*\\(bar\\)");
+    _nfa_long_line   = niyama_bre_compile("a.*b");
+    _nfa_alt         = niyama_bre_compile("cat\\|dog\\|needle");
+    _nfa_gnu_word    = niyama_bre_compile("\\bmid\\w\\+\\b");
+    _nfa_backref     = niyama_bre_compile("\\(.\\)\\1");
+    _nfa_backref_word = niyama_bre_compile("\\<\\([a-z]\\+\\) \\1\\>");
 
     _input_short  = "haystack with no match";
     _input_long   = "lorem ipsum dolor sit amet, consectetur adipiscing elit, sed do eiusmod tempor incididunt ut labore et dolore magna aliqua. needle is somewhere in the middle. ut enim ad minim veniam, quis nostrud exercitation ullamco laboris nisi ut aliquip ex ea commodo consequat";
     _input_quant  = "xxx aaaa yyy aaaaaa zzz";
     _input_anchor = "needle is here at the start";
     _input_group  = "lorem foo ipsum dolor sit amet bar consectetur adipiscing";
+    _input_8k = alloc(8001);
+    var ai = 0;
+    while (ai < 8000) { store8(_input_8k + ai, 97); ai = ai + 1; }
+    store8(_input_8k + 8000, 0);
+    _input_words  = "the quick brown fox jumps over over the lazy dog";
 
     var benches = vec_new();
 
@@ -150,6 +195,26 @@ fn main() {
     var s7 = bench_new("bre_search_group");
     bench_run(s7, &bench_search_group, 1000);
     vec_push(benches, s7);
+
+    var n1 = bench_new("bre_search_long_line_8k");
+    bench_run(n1, &bench_search_long_line_8k, 100);
+    vec_push(benches, n1);
+
+    var n2 = bench_new("bre_search_alternation");
+    bench_run(n2, &bench_search_alternation, 1000);
+    vec_push(benches, n2);
+
+    var n3 = bench_new("bre_search_gnu_word");
+    bench_run(n3, &bench_search_gnu_word, 1000);
+    vec_push(benches, n3);
+
+    var n4 = bench_new("bre_backref_doubled");
+    bench_run(n4, &bench_backref_doubled, 1000);
+    vec_push(benches, n4);
+
+    var n5 = bench_new("bre_backref_repeated_word");
+    bench_run(n5, &bench_backref_repeated_word, 1000);
+    vec_push(benches, n5);
 
     bench_report_all(benches);
     return 0;

@@ -10,3 +10,4 @@ Not decisions (those live in [`../adr/`](../adr/)) and not guides (those live in
 - [002 — Save table layout is even/odd indexed](002-save-table-layout.md) — `save[2N]`/`save[2N+1]` for group N start/end; MAX_SAVES = 20 across all four regex engines.
 - [003 — Char-class bitmaps are 32 bytes; cover bytes 0–255 only](003-class-bitmap-is-byte-only.md) — Unicode-aware features layer via `UPROP`/`UCHAR_CI` opcodes, not the bitmap.
 - [004 — Each engine owns its full matcher; no shared kernel](004-no-shared-matcher-kernel.md) — Per-engine ABI per ADR 0001 + ADR 0009. Utility modules (posix_classes, unicode_props) are the *only* shared layer.
+- [005 — In a single-pass Pike search, thread order is start order](005-pike-thread-order-is-start-order.md) — what makes bre/re2's one-pass search (1.2.0) correct for both leftmost-first and leftmost-longest, and what would break it.

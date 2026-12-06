@@ -36,6 +36,7 @@ consumer count) per niyama ADR 0001.
 - **[owl](https://github.com/MacCracken/owl)** — pager / cat-class utility; filtering and search.
 - **[agnoshi](https://github.com/MacCracken/agnoshi)** — AI shell; `fuzzy` flavor (M3.5) for completion.
 - **[daimon](https://github.com/MacCracken/daimon)**-orchestrated agents — `re2` flavor (M2) for DoS-safe pattern gates on untrusted input.
+- **kriya** — coreutils-equivalent; its POSIX `grep`, `find -regex` and `nl -b p` compile through `bre` / `re2` via the cyrius fold. It went unlisted until its 2026-11-03 issues (fixed in 1.2.0, ADR 0013), so check `docs/development/issues/` for consumer filings.
 
 ## Current State
 

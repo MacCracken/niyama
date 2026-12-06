@@ -584,3 +584,186 @@ DCE smoke binary **328,072 B → 328,936 B (+864 B)**; non-DCE 414,088 B →
 links no engine, so the matcher rewrite does not move it. 1.1.0's banner,
 which reads `CYRIUS_PKG_VERSION`, nets 0 B: the released 1.1.0 DCE build is
 also 328,936 B.
+
+## v1.2.0 — pin bump (6.7.5 → 6.7.18), the single-pass search, GNU BRE and backreferences (same-boot interleaved A/B)
+
+**Date**: 2026-12-05
+**Cyrius**: 6.7.5 (old pin) and 6.7.18 (new pin)
+**Host**: Linux 7.3.6-arch1-2 x86_64, clocksource `hpet`
+
+### Method
+
+Three sides, each with `lib/` vendored by its own pin's `cyrius deps`
+(`deps --verify` clean on all three):
+
+- **P** = `8df7fb3` (1.1.0: 6.7.5 pin);
+- **A** = `8df7fb3` with the pin moved to 6.7.18 and `lib/` re-vendored;
+- **B** = the 1.2.0 tree (6.7.18 pin, ADR 0013).
+
+P → A isolates the toolchain bump; A → B isolates the source. Five
+interleaved rounds of the full `cyrius bench` (all 6 harnesses), the side
+order alternating each round (P A B, then B A P). Per-row **medians of
+`avg`**; spread is each side's `(max − min) / median` over its 5 runs. As at
+1.1.0, only `avg` is compared. B adds 7 rows (below) that P and A do not
+have.
+
+### Result — the source (A → B, bre and re2 rows)
+
+**All 14 search / match rows faster, −25.7% .. −94.2%.** The 7 compile rows
+move −1.6% .. +3.1% (the new parser state: closed-group set, class caches,
+the flags word).
+
+| Bench | A: 1.1.0 (median) | B: 1.2.0 (median) | Δ | spread A / B |
+|---|---|---|---|---|
+| `re2_compile_literal` | 2.579µs | 2.640µs | +2.4% | 2.2% / 2.3% |
+| `re2_compile_alt` | 3.194µs | 3.268µs | +2.3% | 6.2% / 3.2% |
+| `re2_compile_email` | 3.683µs | 3.777µs | +2.6% | 1.6% / 13.7% |
+| `re2_search_literal` | 23.010µs | 1.360µs | -94.1% | 1.2% / 29.5% |
+| `re2_search_alt` | 49.315µs | 18.182µs | -63.1% | 0.7% / 10.0% |
+| `re2_search_class` | 121.635µs | 14.764µs | -87.9% | 0.9% / 5.1% |
+| `re2_search_email` | 11.546µs | 3.935µs | -65.9% | 0.8% / 3.7% |
+| `re2_dos_alt_explosion (200a)` | 79.963µs | 40.525µs | -49.3% | 1.0% / 4.5% |
+| `re2_dos_nested_star (200a)` | 54.777µs | 30.915µs | -43.6% | 0.9% / 4.6% |
+| `re2_dos_optional_chain (30a)` | 190.701µs | 57.615µs | -69.8% | 1.0% / 8.1% |
+| `bre_compile_literal` | 2.033µs | 2.001µs | -1.6% | 54.5% / 31.4% |
+| `bre_compile_dot_star` | 2.161µs | 2.224µs | +2.9% | 96.2% / 24.1% |
+| `bre_compile_quantifier` | 2.227µs | 2.297µs | +3.1% | 43.2% / 14.0% |
+| `bre_compile_group` | 2.089µs | 2.132µs | +2.1% | 28.3% / 9.8% |
+| `bre_search_literal_hit` | 22.682µs | 1.312µs | -94.2% | 125.7% / 9.1% |
+| `bre_search_literal_miss` | 4.032µs | 244ns | -93.9% | 118.5% / 8.6% |
+| `bre_search_dot_star` | 98.975µs | 38.157µs | -61.4% | 109.0% / 8.7% |
+| `bre_search_class` | 1.319µs | 980ns | -25.7% | 116.1% / 10.3% |
+| `bre_search_quantifier` | 1.755µs | 686ns | -60.9% | 117.7% / 10.6% |
+| `bre_search_anchored` | 1.120µs | 648ns | -42.1% | 116.0% / 8.6% |
+| `bre_search_group` | 13.410µs | 7.041µs | -47.5% | 110.0% / 25.7% |
+
+Where it comes from:
+
+- **The single pass** removes the per-offset restart. On these short inputs
+  the old quadratic term is small, so most of the gain is the next two.
+- **The first-byte skip.** `needle`, `foobar` and `cat|...`-style programs
+  that start with a literal byte skip to its next occurrence while no
+  thread is live and plant no seed at other bytes: `bre_search_literal_*`
+  and `re2_search_literal` −94%.
+- **Fewer save slots per thread.** A thread copies 2 slots per group plus
+  group 0 instead of all 20, several times per byte. That is the gain on
+  rows with no leading literal (`re2_dos_*` are `match` calls, −44% ..
+  −70%).
+
+The A-side bre search rows carry a 109–126% spread from one slow round;
+their medians agree with P's within ±1% (below), so the comparison stands.
+
+The other 37 rows (vim, pcre, fuzzy, `niyama_noop`) have unchanged source.
+They move −1.1% .. +5.1%; `vim_compile_very_magic` (+5.0%) and
+`vim_compile_nomagic` (+5.1%) sit inside their own 6–14% spreads, and the
+vim bench binary is **byte-identical** on A and B (`cmp`), so both are
+noise.
+
+### Result — the toolchain bump (P → A, all 58 rows)
+
+**No regression.** 57 per-engine rows: mean **+0.16%**, median **+0.16%**,
+range **−1.6% .. +4.2%**; none beyond ±5%. `niyama_noop` 3 ns → 3 ns.
+
+| Bench | 6.7.5 (median) | 6.7.18 (median) | Δ | spread old / new |
+|---|---|---|---|---|
+| `vim_compile_magic` | 2.133µs | 2.152µs | +0.9% | 1.8% / 7.8% |
+| `vim_compile_very_magic` | 2.127µs | 2.131µs | +0.2% | 6.7% / 10.8% |
+| `vim_compile_nomagic` | 2.148µs | 2.114µs | -1.6% | 4.4% / 7.9% |
+| `vim_compile_very_nomagic` | 2.163µs | 2.177µs | +0.6% | 20.2% / 4.3% |
+| `vim_compile_zs_ze` | 2.382µs | 2.417µs | +1.5% | 17.4% / 2.9% |
+| `vim_compile_posix` | 2.494µs | 2.521µs | +1.1% | 5.6% / 4.1% |
+| `vim_search_magic` | 4.171µs | 4.172µs | +0.0% | 2.3% / 1.2% |
+| `vim_search_very_magic` | 4.160µs | 4.159µs | -0.0% | 1.2% / 0.7% |
+| `vim_search_nomagic` | 4.181µs | 4.146µs | -0.8% | 1.2% / 1.8% |
+| `vim_search_very_nomagic` | 4.161µs | 4.142µs | -0.5% | 0.8% / 1.3% |
+| `vim_search_zs_ze` | 1.535µs | 1.515µs | -1.3% | 1.1% / 1.1% |
+| `vim_search_posix` | 1.696µs | 1.701µs | +0.3% | 1.7% / 0.9% |
+| `vim_search_word_bound` | 1.523µs | 1.523µs | +0.0% | 1.1% / 3.1% |
+| `re2_compile_literal` | 2.550µs | 2.579µs | +1.1% | 1.3% / 2.2% |
+| `re2_compile_alt` | 3.200µs | 3.194µs | -0.2% | 2.9% / 6.2% |
+| `re2_compile_email` | 3.713µs | 3.683µs | -0.8% | 3.4% / 1.6% |
+| `re2_search_literal` | 23.072µs | 23.010µs | -0.3% | 0.9% / 1.2% |
+| `re2_search_alt` | 49.421µs | 49.315µs | -0.2% | 0.9% / 0.7% |
+| `re2_search_class` | 121.233µs | 121.635µs | +0.3% | 1.6% / 0.9% |
+| `re2_search_email` | 11.517µs | 11.546µs | +0.3% | 1.5% / 0.8% |
+| `re2_dos_alt_explosion (200a)` | 80.131µs | 79.963µs | -0.2% | 1.9% / 1.0% |
+| `re2_dos_nested_star (200a)` | 54.487µs | 54.777µs | +0.5% | 1.7% / 0.9% |
+| `re2_dos_optional_chain (30a)` | 190.868µs | 190.701µs | -0.1% | 2.5% / 1.0% |
+| `pcre_compile_literal` | 2.622µs | 2.586µs | -1.4% | 14.0% / 3.3% |
+| `pcre_compile_email` | 3.864µs | 3.872µs | +0.2% | 10.0% / 2.3% |
+| `pcre_compile_backref` | 3.152µs | 3.168µs | +0.5% | 10.3% / 3.9% |
+| `pcre_compile_lookahead` | 2.685µs | 2.662µs | -0.9% | 11.5% / 4.0% |
+| `pcre_search_literal` | 10.031µs | 10.056µs | +0.2% | 0.7% / 0.7% |
+| `pcre_search_alt` | 21.353µs | 21.523µs | +0.8% | 0.9% / 0.5% |
+| `pcre_search_email` | 3.253µs | 3.277µs | +0.7% | 0.6% / 0.5% |
+| `pcre_backref` | 473ns | 472ns | -0.2% | 7.2% / 4.9% |
+| `pcre_lookahead` | 57.706µs | 57.919µs | +0.4% | 1.2% / 0.7% |
+| `pcre_neg_lookahead` | 487ns | 486ns | -0.2% | 0.4% / 0.8% |
+| `pcre_atomic` | 906ns | 926ns | +2.2% | 0.7% / 1.2% |
+| `pcre_named_captures` | 906ns | 893ns | -1.4% | 1.3% / 1.0% |
+| `pcre_dos_bounded (step_limit=50k)` | 983.354µs | 980.095µs | -0.3% | 1.4% / 0.9% |
+| `niyama_noop` | 3ns | 3ns | +0.0% | 0.0% / 0.0% |
+| `fuzzy_compile_default` | 459ns | 456ns | -0.7% | 1.1% / 1.3% |
+| `fuzzy_compile_opts` | 459ns | 455ns | -0.9% | 0.9% / 1.8% |
+| `fuzzy_distance_short` | 368ns | 369ns | +0.3% | 0.8% / 0.8% |
+| `fuzzy_distance_long` | 1.836µs | 1.839µs | +0.2% | 0.8% / 0.6% |
+| `fuzzy_match` | 372ns | 373ns | +0.3% | 0.3% / 0.3% |
+| `fuzzy_search_short` | 2.098µs | 2.087µs | -0.5% | 0.6% / 0.8% |
+| `fuzzy_search_long_256B` | 20.720µs | 20.733µs | +0.1% | 1.6% / 0.6% |
+| `fuzzy_search_prefix` | 1.155µs | 1.163µs | +0.7% | 0.5% / 0.5% |
+| `fuzzy_case_insensitive` | 447ns | 444ns | -0.7% | 0.4% / 0.9% |
+| `fuzzy_medium_pattern_distance` | 11.204µs | 11.199µs | -0.0% | 4.1% / 0.8% |
+| `bre_compile_literal` | 1.951µs | 2.033µs | +4.2% | 2.4% / 54.5% |
+| `bre_compile_dot_star` | 2.160µs | 2.161µs | +0.0% | 2.8% / 96.2% |
+| `bre_compile_quantifier` | 2.211µs | 2.227µs | +0.7% | 3.3% / 43.2% |
+| `bre_compile_group` | 2.048µs | 2.089µs | +2.0% | 1.7% / 28.3% |
+| `bre_search_literal_hit` | 22.716µs | 22.682µs | -0.1% | 0.4% / 125.7% |
+| `bre_search_literal_miss` | 4.045µs | 4.032µs | -0.3% | 0.6% / 118.5% |
+| `bre_search_dot_star` | 98.444µs | 98.975µs | +0.5% | 0.8% / 109.0% |
+| `bre_search_class` | 1.315µs | 1.319µs | +0.3% | 1.4% / 116.1% |
+| `bre_search_quantifier` | 1.748µs | 1.755µs | +0.4% | 1.3% / 117.7% |
+| `bre_search_anchored` | 1.110µs | 1.120µs | +0.9% | 1.1% / 116.0% |
+| `bre_search_group` | 13.349µs | 13.410µs | +0.5% | 0.7% / 110.0% |
+
+### New rows (B only)
+
+| Bench | B (median) | spread |
+|---|---|---|
+| `re2_search_long_line_8k` | 1.171ms | 15.2% |
+| `re2_search_alt_longest` | 25.476µs | 11.4% |
+| `bre_search_long_line_8k` | 1.045ms | 8.7% |
+| `bre_search_alternation` | 15.981µs | 2.7% |
+| `bre_search_gnu_word` | 11.131µs | 3.0% |
+| `bre_backref_doubled` | 15.359µs | 4.3% |
+| `bre_backref_repeated_word` | 5.172µs | 3.6% |
+
+`*_search_long_line_8k` is the issue's row: `a.*b` over 8,000 `a`, no
+match. 1.1.0 took 6.8 s (bre) / 7.0 s (re2) per call — 100 iterations would
+not finish in a bench run, so P and A do not carry it.
+
+### Per-line search over 300,000 lines (the issue's `grep -c` fixture)
+
+`python3 -c "print('\n'.join('line %06d of the fixture text, padded out a little' % i for i in range(1, 300001)))"`
+(15.9 MB). A scratch harness reads it from stdin and calls
+`niyama_<engine>_search_at` once per line, as a `grep -c` does; built
+against `git show 8df7fb3:dist/niyama.cyr` and against 1.2.0's `dist/`,
+same 6.7.18 toolchain, one run each (single runs; the factors are far
+outside run-to-run noise).
+
+| Pattern | bre 1.1.0 | bre 1.2.0 | re2 1.1.0 | re2 1.2.0 | GNU grep 3.12 (issue) |
+|---|---|---|---|---|---|
+| `line.*005` | 6,133 ms | 1,389 ms | 6,301 ms | 1,498 ms | 40 ms |
+| `[0-9][0-9]5 of` | 3,014 ms | 889 ms | 3,160 ms | 1,095 ms | 14 ms |
+| `fixture` | 1,382 ms | 205 ms | 1,378 ms | 212 ms | 10 ms |
+
+The single pass alone took `line.*005` to 4,878 ms; the first-byte skip and
+the trimmed save slots took it the rest of the way. GNU grep's column is the
+issue's measurement, not re-run here (this host's `grep` is ugrep). The
+remaining gap is per-thread work, not the algorithm: roadmap § Maintenance.
+
+Backreference patterns over the same fixture (bre only; 1.1.0 refused
+them): `\(.\)\1` 915 ms, `\([a-z]*\) \1` 548 ms, `^\(.*\)\1$` 2,432 ms.
+
+DCE smoke binary **328,936 B → 328,968 B (+32 B)**, all of it the 6.7.18
+stdlib: the A side (1.1.0 source on 6.7.18) is also 328,968 B. The smoke
+entry links no engine.

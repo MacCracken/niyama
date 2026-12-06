@@ -33,6 +33,15 @@ fn t_err(pat) {
     return niyama_re2_last_error();
 }
 
+# 1.2.0 — the extent of the leftmost match under compile flags `fl`, encoded
+# start * 1000 + end, or -1 for no match and -2 for a compile error.
+fn t_ext(pat, fl, input) {
+    var nfa = niyama_re2_compile_opts(pat, fl);
+    if (nfa == 0) { return 0 - 2; }
+    if (niyama_re2_search(nfa, input) < 0) { return 0 - 1; }
+    return niyama_re2_group_start(nfa, 0) * 1000 + niyama_re2_group_end(nfa, 0);
+}
+
 fn main() {
     alloc_init();
 
@@ -409,6 +418,82 @@ fn main() {
     # Nested `?` grew the program via _shift_right, which bypasses the
     # MAX_INSTRS guard in _emit_raw and wrote past the NFA allocation.
     assert_eq(t_err("(?:(?:(?:(?:a)?)?)?)?"), 0, "shallow nested ? still compiles");
+
+    # === 1.2.0 — leftmost-longest opt-in (issue 2026-11-03 leftmost-first)
+    test_group("re2-longest");
+    # Default stays leftmost-first, as RE2.
+    assert_eq(t_ext("a|ab", 0, "ab"), 1, "default: a|ab takes a");
+    assert_eq(t_ext("x*|b", 0, "b"), 0, "default: x*|b takes the empty match");
+    # RE2_FLAG_LONGEST: the kriya repro (grep -oE against GNU grep 3.12).
+    assert_eq(t_ext("a|ab", RE2_FLAG_LONGEST, "ab"), 2, "longest: a|ab takes ab");
+    assert_eq(t_ext("x*|b", RE2_FLAG_LONGEST, "b"), 1, "longest: x*|b takes b");
+    assert_eq(t_ext("a*(ab)*", RE2_FLAG_LONGEST, "ab"), 2, "longest: a*(ab)*");
+    assert_eq(t_ext("a*(ab)*", 0, "ab"), 1, "default: a*(ab)*");
+    # Lazy quantifiers change nothing about the overall extent under longest.
+    assert_eq(t_ext("a+?", RE2_FLAG_LONGEST, "aaa"), 3, "longest: a+? is still longest");
+    assert_eq(t_ext("a+?", 0, "aaa"), 1, "default: a+? is lazy");
+    # Leftmost still beats longest.
+    assert_eq(t_ext("abcd|bcdefg", RE2_FLAG_LONGEST, "abcdefg"), 4, "longest: leftmost first");
+    assert_eq(t_ext("b|abc", RE2_FLAG_LONGEST, "abc"), 3, "longest: a later-listed earlier start");
+    # Anchors and multi-byte codepoints under longest.
+    assert_eq(t_ext("^(é|éé)", RE2_FLAG_LONGEST, "ééx"), 4, "longest over UTF-8");
+    assert_eq(t_ext("(?i)(a|ab)c?", RE2_FLAG_LONGEST, "ABC"), 3, "longest with (?i)");
+    var lo = niyama_re2_compile_opts("(a|ab)(c|bcd)", RE2_FLAG_LONGEST);
+    assert_eq(niyama_re2_search(lo, "abcd"), 0, "longest: search");
+    assert_eq(niyama_re2_group_end(lo, 0), 4, "longest: (a)(bcd) is longest");
+    assert_eq(niyama_re2_group_end(lo, 1), 1, "... so group 1 is a");
+    assert_eq(niyama_re2_match(lo, "abcd"), 1, "longest: match is anchored");
+    assert_eq(niyama_re2_group_end(lo, 0), 4, "... and longest too");
+    # Flags.
+    assert_neq(niyama_re2_compile_opts("a", 0), 0, "flags 0 is compile");
+    assert_eq(niyama_re2_compile_opts("a", 2), 0, "unknown flag bit rejected");
+    assert_eq(niyama_re2_last_error(), RE2_E_INVALID_FLAGS, "... as RE2_E_INVALID_FLAGS");
+    assert_eq(niyama_re2_compile_opts("a", 0 - 1), 0, "negative flags rejected");
+    assert_eq(niyama_re2_compile_opts("a(", RE2_FLAG_LONGEST), 0, "a syntax error under flags");
+    assert_eq(niyama_re2_last_error(), RE2_E_SYNTAX, "... reports the compile error");
+    assert_eq(niyama_re2_compile_opts("(a)\\1", RE2_FLAG_LONGEST), 0, "longest still rejects backrefs");
+
+    # === 1.2.0 — one pass per search (issue 2026-11-03 search-quadratic) ==
+    test_group("re2-single-pass-search");
+    var sp = niyama_re2_compile("ab");
+    assert_eq(niyama_re2_search_at(sp, "xxabxab", 7, 3), 5, "search_at past the first hit");
+    assert_eq(niyama_re2_search_at(sp, "xxabxab", 7, 7), 0 - 1, "search_at at the end");
+    assert_eq(niyama_re2_search_at(sp, "xxabxab", 7, 8), 0 - 1, "search_at past the end");
+    assert_eq(niyama_re2_search_at(sp, "xxabxab", 4, 3), 0 - 1, "len bounds the search");
+    assert_eq(niyama_re2_search(niyama_re2_compile("(?m)^b"), "ab\nb"), 3, "(?m)^ after a newline");
+    assert_eq(niyama_re2_search(niyama_re2_compile("\\bb"), "ab b"), 3, "\\b sees the byte before a seed");
+    assert_eq(niyama_re2_search(niyama_re2_compile("é"), "aé"), 1, "UTF-8 literal search");
+    # A match no longer starts inside a UTF-8 sequence. A lone continuation
+    # byte in a pattern is U+FFFD; 1.1.0's per-byte loop found it at offset 1
+    # of "é" (C3 A9), inside the codepoint.
+    var fffd = alloc(2);
+    store8(fffd, 169);
+    store8(fffd + 1, 0);
+    var subj_e = alloc(3);
+    store8(subj_e, 195);
+    store8(subj_e + 1, 169);
+    store8(subj_e + 2, 0);
+    var nf = niyama_re2_compile(fffd);
+    assert_eq(niyama_re2_search(nf, subj_e), 0 - 1, "no match inside a codepoint");
+    var subj_bad = alloc(3);
+    store8(subj_bad, 97);
+    store8(subj_bad + 1, 169);
+    store8(subj_bad + 2, 0);
+    assert_eq(niyama_re2_search(nf, subj_bad), 1, "an invalid byte is its own step");
+    # 20,000 'a': 1.1.0 restarted the run at every offset (~45 s here); one
+    # pass is milliseconds. A quadratic regression shows up as a hang.
+    var qs = alloc(20001);
+    var qi = 0;
+    while (qi < 20000) { store8(qs + qi, 97); qi = qi + 1; }
+    store8(qs + 20000, 0);
+    assert_eq(niyama_re2_search(niyama_re2_compile("a.*b"), qs), 0 - 1, "a.*b over 20k a, one pass");
+    assert_eq(niyama_re2_search(niyama_re2_compile_opts("a.*b", RE2_FLAG_LONGEST), qs), 0 - 1, "... longest too");
+    var qm = niyama_re2_compile("a.*?a");
+    assert_eq(niyama_re2_search(qm, qs), 0, "a.*?a over 20k a");
+    assert_eq(niyama_re2_group_end(qm, 0), 2, "... default: lazy, 2 bytes");
+    var ql = niyama_re2_compile_opts("a.*?a", RE2_FLAG_LONGEST);
+    assert_eq(niyama_re2_search(ql, qs), 0, "longest a.*?a over 20k a");
+    assert_eq(niyama_re2_group_end(ql, 0), 20000, "... longest: to the end");
 
     return assert_summary();
 }

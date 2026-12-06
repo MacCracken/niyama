@@ -36,7 +36,8 @@ fn rng() {
 fn gen_pat(buf, n) {
     # v0.7.0: alphabet extended with `<` `>` `:` to fuzz the new
     # `\<`/`\>` word boundaries and `[:name:]` POSIX bracket classes.
-    var alphabet = "abc.*[]\\(){},^$|012<>:";
+    # 1.2.0: `+ ? w W s S b B \` '` reach the GNU operators after a `\`.
+    var alphabet = "abc.*[]\\(){},^$|012<>:+?wWsSbB`'";
     var alen = strlen(alphabet);
     var i = 0;
     while (i < n) {
@@ -79,6 +80,145 @@ fn fuzz_one(pat_buf, in_buf) {
     return 0;
 }
 
+# === 1.2.0 differential ===============================================
+# Tokens for gen_tok_pat, '#'-separated (no token contains '#'), in two
+# literals that _tok_init joins.
+var _toks_a = "a#a#b#.#*#\\(#\\)#\\|#\\+#\\?#\\{1,2\\}#\\{,2\\}#^#$#[ab]#";
+var _toks_b = "[^a]#\\w#\\W#\\s#\\b#\\B#\\<#\\>#\\`#\\'#a*# #**";
+var _toks = 0;
+var _tok_off = 0;
+var _tok_len = 0;
+var _tok_n = 0;
+var _diff_bad = 0;
+var _diff_seq = 0;
+var _diff_bt = 0;
+
+# Split the '#'-separated token string into offset / length tables.
+fn _tok_init() {
+    _tok_off = alloc(64 * 8);
+    _tok_len = alloc(64 * 8);
+    var la = strlen(_toks_a);
+    var lb = strlen(_toks_b);
+    _toks = alloc(la + lb + 1);
+    var c = 0;
+    while (c < la) { store8(_toks + c, load8(_toks_a + c)); c = c + 1; }
+    c = 0;
+    while (c < lb) { store8(_toks + la + c, load8(_toks_b + c)); c = c + 1; }
+    store8(_toks + la + lb, 0);
+    var n = strlen(_toks);
+    var i = 0;
+    var start = 0;
+    while (i <= n) {
+        var end = 0;
+        if (i == n) { end = 1; }
+        elif (load8(_toks + i) == 35) { end = 1; }
+        if (end == 1) {
+            store64(_tok_off + _tok_n * 8, start);
+            store64(_tok_len + _tok_n * 8, i - start);
+            _tok_n = _tok_n + 1;
+            start = i + 1;
+        }
+        i = i + 1;
+    }
+    return 0;
+}
+
+# A random pattern of `ntok` tokens into `buf`; returns its length.
+fn gen_tok_pat(buf, ntok) {
+    var o = 0;
+    var k = 0;
+    while (k < ntok) {
+        var r = rng();
+        var t = r - (r / _tok_n) * _tok_n;
+        if (t < 0) { t = 0 - t; }
+        var src = _toks + load64(_tok_off + t * 8);
+        var ln = load64(_tok_len + t * 8);
+        var j = 0;
+        while (j < ln) { store8(buf + o, load8(src + j)); o = o + 1; j = j + 1; }
+        k = k + 1;
+    }
+    store8(buf + o, 0);
+    return o;
+}
+
+# A random subject of n bytes over a small alphabet, so matches are common.
+fn gen_small_input(buf, n) {
+    var i = 0;
+    while (i < n) {
+        var r = rng();
+        var c = r - (r / 3) * 3;
+        if (c < 0) { c = 0 - c; }
+        var b = 97;
+        if (c == 1) { b = 98; }
+        if (c == 2) { b = 32; }
+        store8(buf + i, b);
+        i = i + 1;
+    }
+    store8(buf + n, 0);
+    return 0;
+}
+
+# Two properties per (pattern, subject):
+# 1. The single-pass search finds what 1.1.0's algorithm finds: an anchored
+#    run at each start offset in turn, over the whole buffer (so assertions
+#    see the same context). Same start, same end.
+# 2. The backtracker and the Pike VM agree on the extent. P + `\(\)\N`, N
+#    one past P's last group, means the same as P (the empty group and its
+#    backreference match the empty string) but runs on the backtracker. P
+#    must not end in `$`, which would turn literal, nor have 9 groups.
+fn diff_one(pat, pat2, s) {
+    var nfa = niyama_bre_compile(pat);
+    if (nfa == 0) { return 0; }
+    if ((load64(nfa + BRE_OFF_FLAGS) & BRE_NFA_HAS_BACKREF) != 0) { return 0; }
+    var len = strlen(s);
+    var r = niyama_bre_search(nfa, s);
+    var e = niyama_bre_group_end(nfa, 0);
+    # Property 1.
+    var i = 0;
+    var r0 = 0 - 1;
+    var e0 = 0 - 1;
+    while (i <= len) {
+        if (_bre_pike_exec(nfa, s, len, i, 1) >= 0) {
+            r0 = i;
+            e0 = niyama_bre_group_end(nfa, 0);
+            i = len + 1;
+        }
+        i = i + 1;
+    }
+    _diff_seq = _diff_seq + 1;
+    if (r0 != r) { _diff_bad = _diff_bad + 1; assert_eq(r, r0, pat); }
+    elif (r0 >= 0) {
+        if (e0 != e) { _diff_bad = _diff_bad + 1; assert_eq(e, e0, pat); }
+    }
+    # Property 2.
+    var plen = strlen(pat);
+    if (plen > 0) {
+        if (load8(pat + plen - 1) == 36) { return 0; }
+    }
+    var caps = load64(nfa + BRE_OFF_CAPTURES);
+    if (caps >= 9) { return 0; }
+    var k = 0;
+    while (k < plen) { store8(pat2 + k, load8(pat + k)); k = k + 1; }
+    store8(pat2 + plen, 92);
+    store8(pat2 + plen + 1, 40);
+    store8(pat2 + plen + 2, 92);
+    store8(pat2 + plen + 3, 41);
+    store8(pat2 + plen + 4, 92);
+    store8(pat2 + plen + 5, 49 + caps);
+    store8(pat2 + plen + 6, 0);
+    var nfa2 = niyama_bre_compile(pat2);
+    if (nfa2 == 0) { return 0; }
+    var r2 = niyama_bre_search(nfa2, s);
+    if (niyama_bre_last_error() == BRE_E_STEP_LIMIT) { return 0; }
+    _diff_bt = _diff_bt + 1;
+    if (r2 != r) { _diff_bad = _diff_bad + 1; assert_eq(r2, r, pat2); }
+    elif (r >= 0) {
+        var e2 = niyama_bre_group_end(nfa2, 0);
+        if (e2 != e) { _diff_bad = _diff_bad + 1; assert_eq(e2, e, pat2); }
+    }
+    return 0;
+}
+
 fn main() {
     alloc_init();
 
@@ -102,10 +242,13 @@ fn main() {
     fuzz_one("[^[:space:]]\\{1,\\}", "no spaces");
     fuzz_one("\\<[[:alpha:]]\\{2,\\}\\>", "ab cde fg");
 
-    # Backref-rejection invariant: every `\1`-`\9` MUST return error 2.
+    # 1.2.0 — backreferences compile (ADR 0013); code 2 is reserved.
     var nfa_br = niyama_bre_compile("\\(x\\)\\1");
-    assert_eq(nfa_br, 0, "backref-pattern-rejects");
-    assert_eq(niyama_bre_last_error(), BRE_E_BACKREF_UNSUPPORTED, "backref-error-code");
+    assert_neq(nfa_br, 0, "backref-pattern-compiles");
+    assert_eq(niyama_bre_search(nfa_br, "axxb"), 1, "backref-pattern-matches");
+    fuzz_one("\\(a*\\)*\\1", "aaaa");
+    fuzz_one("\\(a\\|b\\)*\\1\\+", "abba");
+    fuzz_one("a\\+\\?\\|b\\w*\\B", "aab bw");
 
     # Randomized sweep — 200 iterations × small patterns. Pure smoke for
     # SIGSEGV / hang. Larger sweeps + minimization are M5.
@@ -123,6 +266,24 @@ fn main() {
         iter = iter + 1;
     }
     assert(1, "200-iter-sweep-survived");
+
+    # 1.2.0 — the matchers against each other, over GNU-operator patterns
+    # built from tokens and subjects over a 3-byte alphabet, so matches are
+    # common. See diff_one for the two properties.
+    _tok_init();
+    var dpat = alloc(256);
+    var dpat2 = alloc(300);
+    var din = alloc(64);
+    var diter = 0;
+    while (diter < 600) {
+        gen_tok_pat(dpat, (rng() & 7) + 1);
+        gen_small_input(din, rng() & 15);
+        diff_one(dpat, dpat2, din);
+        diter = diter + 1;
+    }
+    assert_eq(_diff_bad, 0, "differential: no mismatch");
+    assert(_diff_seq > 300, "differential: single-pass cases compared");
+    assert(_diff_bt > 150, "differential: backtracker cases compared");
 
     return assert_summary();
 }

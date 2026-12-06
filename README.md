@@ -24,8 +24,8 @@ work, see [`docs/development/roadmap.md`](docs/development/roadmap.md).
 
 | Engine | API | Matcher | Use it for |
 |---|---|---|---|
-| **bre** | `niyama_bre_*` | Pike NFA, linear time | `grep -G` / `sed` POSIX BRE, plus GNU `\<` `\>` and POSIX bracket classes |
-| **re2** | `niyama_re2_*` | Pike NFA, linear time | ERE on untrusted input — named captures, inline flags, `\p{…}` |
+| **bre** | `niyama_bre_*` | Pike NFA, linear time; a step-limited backtracker for backreference patterns | `grep -G` / `sed` POSIX BRE with the GNU operators (`\+ \?`, alternation, `\w \s \b`, `\< \>`), backreferences, bracket classes; leftmost-longest |
+| **re2** | `niyama_re2_*` | Pike NFA, linear time | ERE on untrusted input — named captures, inline flags, `\p{…}`; leftmost-first, or leftmost-longest via `niyama_re2_compile_opts` |
 | **pcre** | `niyama_pcre_*` | Backtracking, step-limited | Backrefs, lookahead and fixed-width lookbehind, atomic groups, recursion, conditionals |
 | **fuzzy** | `niyama_fuzzy_*` | Levenshtein DP | Typo-tolerant matching — anchored, substring, or prefix |
 | **vim** | `niyama_vim_*` | Pike NFA, linear time | vim/cyim patterns — four magicness modes, `\zs` `\ze`, `\<` `\>` |
@@ -34,9 +34,18 @@ Each engine rejects the features it leaves out at compile time, each
 with its own error code; none is silently degraded:
 - **re2** refuses backrefs, lookaround, atomic groups, and recursion.
   That is what keeps its linear-time guarantee.
-- **bre** and **vim** refuse backrefs (ADR 0009). For backrefs, use
-  **pcre**, and bound it with `niyama_pcre_set_step_limit()` when the
-  pattern is untrusted.
+- **vim** refuses backrefs (ADR 0009). **bre** accepts them since 1.2.0
+  (ADR 0013) and runs those patterns on a step-limited backtracker that
+  fails closed with `BRE_E_STEP_LIMIT`; every other bre pattern stays
+  linear-time. For Perl-style backrefs use **pcre**, bounded with
+  `niyama_pcre_set_step_limit()` when the pattern is untrusted.
+
+Since 1.2.0, a bre or re2 search is one linear pass over the subject.
+Through 1.1.0 it restarted at every start offset, so it was quadratic in
+the line length: `a.*b` over 8,000 bytes took about 7 s, and now takes
+about 1 ms. bre also stopped reading the GNU operators as literal
+characters, and reports the leftmost-*longest* match, as POSIX requires.
+Upgrade if you run these engines over long or untrusted lines.
 
 Since 1.1.0, pcre keeps its backtrack state on an explicit heap stack
 (ADR 0012): a pattern can cover a subject of any length the step limit

@@ -12,8 +12,11 @@ Each `src/<engine>.cyr` file contains:
 - Its own opcode set (`<ENGINE>_OP_*`).
 - Its own emit helpers (`_<engine>_emit_raw`, `_emit_op`, `_emit_char`,
   etc.).
-- Its own matcher main function (`_<engine>_match_run` or
-  `_<engine>_pike_run`).
+- Its own matcher main function (`_<engine>_match_run`,
+  `_<engine>_pike_run`, or since 1.2.0 `_bre_pike_exec` /
+  `_re2_pike_exec`). bre owns two since 1.2.0: the Pike VM, and a
+  backtracker for patterns with a backreference (ADR 0013). They share
+  the program, not a kernel.
 - Its own class-bitmap helpers (`_<engine>_class_set`,
   `_class_range`, etc.).
 - Its own boundary helpers (`_<engine>_at_word_char`).

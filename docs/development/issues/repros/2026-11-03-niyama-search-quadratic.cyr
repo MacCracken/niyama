@@ -1,0 +1,37 @@
+# Repro for docs/development/issues/2026-11-03-niyama-search-quadratic-in-line-length.md, filed by kriya.
+# Measured against niyama 1.1.0 (8df7fb3; the same code cyrius 6.7.18 folds). `a.*b` over n 'a's
+# (no match): each doubling of n quadruples the time, for bre AND re2. x86_64 Linux (raw
+# clock_gettime, since niyama does not vendor chrono). From the niyama repo root:
+#   cyrius build docs/development/issues/repros/2026-11-03-niyama-search-quadratic.cyr /tmp/nq && /tmp/nq
+include "lib/string.cyr"
+include "lib/fmt.cyr"
+include "lib/alloc.cyr"
+include "lib/io.cyr"
+include "lib/str.cyr"
+include "lib/syscalls.cyr"
+include "dist/niyama.cyr"
+
+fn pr(s): i64 { print(s, strlen(s)); return 0; }
+
+# CLOCK_MONOTONIC in ms via x86_64 clock_gettime (228).
+fn now_ms(): i64 { var ts[16]; syscall(228, 1, &ts); return load64(&ts) * 1000 + load64(&ts + 8) / 1000000; }
+
+# One line of n 'a's and no 'b': `a.*b` cannot match. A single-pass Pike VM is O(n).
+fn one(engine, n): i64 {
+    var s = alloc(n + 1);
+    var i = 0;
+    while (i < n) { store8(s + i, 97); i = i + 1; }
+    store8(s + n, 0);
+    var nfa = 0;
+    if (engine == 0) { nfa = niyama_bre_compile("a.*b"); } else { nfa = niyama_re2_compile("a.*b"); }
+    var t0 = now_ms();
+    var p = 0;
+    if (engine == 0) { p = niyama_bre_search_at(nfa, s, n, 0); } else { p = niyama_re2_search_at(nfa, s, n, 0); }
+    var t1 = now_ms();
+    if (engine == 0) { pr("bre "); } else { pr("re2 "); }
+    pr("n="); fmt_int(n); pr(" result="); fmt_int(p); pr(" "); fmt_int(t1 - t0); println(" ms");
+    return 0;
+}
+one(0, 2000); one(0, 4000); one(0, 8000);
+one(1, 2000); one(1, 4000); one(1, 8000);
+syscall(SYS_EXIT, 0);

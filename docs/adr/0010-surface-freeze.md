@@ -1,7 +1,17 @@
 # 0010 — Surface freeze for v1.0
 
-**Status**: Accepted
+**Status**: Accepted (amended by [ADR 0012](0012-pcre-explicit-backtrack-stack.md), 1.1.0, and [ADR 0013](0013-bre-gnu-operators-backrefs-leftmost-longest.md), 1.2.0)
 **Date**: 2026-05-05
+
+> **Update 2026-12-05 (1.2.0)** — ADR 0013 extends the frozen surface under
+> the additive rules below, in a niyama **minor** release rather than a
+> stdlib-side extension: cyrius re-vendors the fold byte-identical from the
+> niyama tag. Added: `niyama_bre_set_step_limit`,
+> `niyama_bre_last_step_count`, `niyama_re2_compile_opts`; `BRE_E_BAD_BACKREF
+> = 5`, `BRE_E_STEP_LIMIT = 6`, `RE2_E_INVALID_FLAGS
+> = 9`, `RE2_FLAG_LONGEST = 1`; bre opcodes 12–16. `BRE_E_BACKREF_UNSUPPORTED
+> = 2` becomes reserved. Semantic invariants 2, 4 and 5 are amended in place
+> below. No frozen number moves. v1.x **patch** releases remain bug-fix-only.
 
 ## Context
 
@@ -43,12 +53,15 @@ niyama_bre_search_at(nfa, s, len, from) → offset | -1
 niyama_bre_group_start(nfa, n)        → offset | -1
 niyama_bre_group_end(nfa, n)          → offset | -1
 niyama_bre_last_error()               → BRE_E_*
+niyama_bre_set_step_limit(n)          → 0              (1.2.0, ADR 0013)
+niyama_bre_last_step_count()          → step_count     (1.2.0, ADR 0013)
 ```
 
 #### `niyama_re2_*` (re2 — RE2 flavor, Pike NFA, linear-time)
 
 ```
 niyama_re2_compile(pat)               → nfa | 0
+niyama_re2_compile_opts(pat, flags)   → nfa | 0        (1.2.0, ADR 0013)
 niyama_re2_match(nfa, s)              → 0 | 1
 niyama_re2_search(nfa, s)             → offset | -1
 niyama_re2_search_at(nfa, s, len, from) → offset | -1
@@ -106,9 +119,11 @@ niyama_vim_last_error()               → VIM_E_*
 |--------|------|-------|--------|
 | bre | `BRE_E_OK` | 0 | live |
 | bre | `BRE_E_SYNTAX` | 1 | live |
-| bre | `BRE_E_BACKREF_UNSUPPORTED` | 2 | live (per ADR 0009) |
+| bre | `BRE_E_BACKREF_UNSUPPORTED` | 2 | **reserved** since 1.2.0 (backreferences compile; ADR 0013) |
 | bre | `BRE_E_TOO_LARGE` | 3 | live |
 | bre | `BRE_E_BAD_ANCHOR` | 4 | **reserved** (never emitted; POSIX BRE treats mid-pattern `^`/`$` as literals — matches ADR 0002) |
+| bre | `BRE_E_BAD_BACKREF` | 5 | live (**added 1.2.0** — `\N` names a group not closed at that point; ADR 0013) |
+| bre | `BRE_E_STEP_LIMIT` | 6 | live (**added 1.2.0** — MATCH-time: the backreference matcher's budget or stack ran out; ADR 0013) |
 | re2 | `RE2_E_OK` | 0 | live |
 | re2 | `RE2_E_SYNTAX` | 1 | live |
 | re2 | `RE2_E_BACKREF_UNSUPPORTED` | 2 | live (structural — ADR 0003) |
@@ -118,6 +133,7 @@ niyama_vim_last_error()               → VIM_E_*
 | re2 | `RE2_E_TOO_LARGE` | 6 | live |
 | re2 | `RE2_E_DUPLICATE_NAME` | 7 | live |
 | re2 | `RE2_E_BAD_PROPERTY` | 8 | live |
+| re2 | `RE2_E_INVALID_FLAGS` | 9 | live (**added 1.2.0** — unknown `niyama_re2_compile_opts` flag bit; ADR 0013) |
 | pcre | `PCRE_E_OK` | 0 | live |
 | pcre | `PCRE_E_SYNTAX` | 1 | live |
 | pcre | `PCRE_E_LOOKBEHIND_UNSUPPORTED` | 2 | **reserved** (no longer emitted; v0.7.0 narrowed) |
@@ -162,6 +178,8 @@ diagnostics) sees unchanged numbers.
 | `FUZZY_MAX_TEXT_LEN` | 4096 | fuzzy |
 | `FUZZY_DEFAULT_K` | 2 | fuzzy |
 | pcre step-limit default | 1_000_000 | pcre (configurable) |
+| bre step-limit default | 1_000_000 | bre backreference matcher (configurable; **added 1.2.0**, ADR 0013) |
+| bre backtrack stack | 32 KB, doubling, ≤ 2^24 words | bre backreference matcher (**added 1.2.0**) |
 | pcre depth-limit | 256 | pcre (not configurable in v1.0) — **retired in 1.1.0** by [ADR 0012](0012-pcre-explicit-backtrack-stack.md): the matcher no longer recurses natively, the step limit is its only bound, and `PCRE_E_DEPTH_EXCEEDED` now reports the backtrack stack's ceiling |
 
 Patterns hitting any limit error cleanly with `*_E_TOO_LARGE` (or
@@ -173,14 +191,22 @@ verify the contract.
 1. **re2 cannot accept backref.** Compile-time rejection is
    structural per ADR 0003. The linear-time guarantee depends on
    it. This invariant is permanent through v1.0 and beyond.
-2. **bre cannot accept backref.** Per ADR 0009, permanent for v1.0
-   and post-fold.
+2. ~~**bre cannot accept backref.** Per ADR 0009, permanent for v1.0
+   and post-fold.~~ **Amended 1.2.0 (ADR 0013):** bre accepts
+   backreferences; a pattern that contains one runs on a step-limited
+   backtracker and fails closed with `BRE_E_STEP_LIMIT`.
 3. **vim cannot accept backref through v1.0.** Post-fold revisit
    open via cyrius stdlib per ADR 0009; niyama-side ABI is locked.
 4. **pcre is the *only* backtracking engine.** Step-limit + depth
    bound the worst case. (Since 1.1.0 the step limit alone; ADR 0012.)
+   **Amended 1.2.0 (ADR 0013):** pcre and bre's backreference path are
+   the only backtracking code; both are bounded by a step limit.
 5. **Pike NFA engines (bre, re2, vim) are linear-time-guaranteed**
    for accepted patterns. No catastrophic-backtracking path exists.
+   **Amended 1.2.0 (ADR 0013):** bre for every pattern without a
+   backreference; re2 and vim for every accepted pattern. (re2's and
+   bre's *search* first met this in 1.2.0 — through 1.1.0 it restarted
+   per offset and was quadratic in the line length.)
 6. **fuzzy is byte-Levenshtein** (with optional NFD normalization
    pre-processing via `FUZZY_FLAG_UNICODE_NFD`).
 7. **Greedy quantifiers by default.** Lazy via `?` suffix
@@ -195,7 +221,8 @@ Internal but part of the dist artifact ABI (consumers of
 `dist/niyama.cyr` see the encoded NFAs). Listed in source as
 `<ENGINE>_OP_*` constants. Frozen values:
 
-- bre: 0–11
+- bre: 0–11; 12–16 added 1.2.0 (WORDB, NWORDB, BOS, EOS, BACKREF —
+  ADR 0013)
 - re2: 0–19 (v0.8.0 added UPROP=16, NUPROP=17, UCHAR=18, UCHAR_CI=19)
 - pcre: 0–30 (v0.8.0 added UPROP=24, NUPROP=25, UCHAR_CI=26,
   LOOKBEHIND=28, NLOOKBEHIND=29, RECURSE=30; opcode 27 unused)

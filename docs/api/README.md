@@ -1,10 +1,11 @@
 # niyama Public API Reference
 
-Consolidated public-surface reference for niyama v1.0. **Frozen
-per ADR 0010 — Surface freeze.** Post-v1.0 changes to anything in
-this file are limited to additive extensions in cyrius stdlib's
-vendored `lib/niyama.cyr` (post-fold); niyama-the-repo's v1.x
-patches cannot extend the surface.
+Consolidated public-surface reference for niyama v1.x. **Frozen
+per ADR 0010 — Surface freeze.** Changes are additive only: new
+symbols at the next free slot, existing values immutable. v1.x
+patches cannot extend the surface; a v1.x minor can, with an ADR —
+1.2.0 added bre backreferences, bre step-limit controls and
+`niyama_re2_compile_opts` (ADR 0013).
 
 For *why* the API is shaped this way, see the per-engine ADRs
 (0002-0006) and ADR 0010. For implementation details (matcher
@@ -25,8 +26,17 @@ loops, opcode encoding, internal helpers), see `docs/architecture/`.
 
 ## niyama_bre — POSIX BRE (Basic Regular Expressions)
 
-Pike NFA, linear-time. POSIX BRE flavor minus backref (per ADR 0002
-+ ADR 0009).
+POSIX BRE with the GNU operators `grep -G` / `sed` users write
+(ADR 0002, ADR 0013). Leftmost-longest. Pike NFA, linear-time, for
+every pattern without a backreference; a pattern with `\1`–`\9` runs on a
+step-limited backtracker (since 1.2.0).
+
+Syntax: `.` `[...]` `[[:class:]]` `*` `\{m,n\}` (`\{,n\}` too)
+`\(...\)` `\1`–`\9`, and the GNU `\+` `\?` `\|` `\w` `\W` `\s` `\S`
+`\b` `\B` `\<` `\>` `` \` `` `\'`. `^` is an anchor at the start of a
+branch (pattern start, after `\(`, after `\|`) and `$` at the end and
+before `\)` / `\|`; both are literals elsewhere. At the start of a branch
+and right after an anchor, `*` `\+` `\?` are literals. Quantifiers stack.
 
 | Function | Returns | Notes |
 |----------|---------|-------|
@@ -36,15 +46,23 @@ Pike NFA, linear-time. POSIX BRE flavor minus backref (per ADR 0002
 | `niyama_bre_search_at(nfa, s, len, from)` | offset or `-1` | first match starting at `from` |
 | `niyama_bre_group_start(nfa, n)` | offset or `-1` | group n start (group 0 = whole match) |
 | `niyama_bre_group_end(nfa, n)` | offset or `-1` | group n end |
-| `niyama_bre_last_error()` | `BRE_E_*` | last compile error |
+| `niyama_bre_last_error()` | `BRE_E_*` | the last compile's code, or (since 1.2.0) the last match / search's (`OK` or `STEP_LIMIT`) |
+| `niyama_bre_set_step_limit(n)` | `0` | **1.2.0** — backreference matcher budget per call; default 1_000_000; per-process |
+| `niyama_bre_last_step_count()` | step count | **1.2.0** — `0` when the call ran on the Pike VM |
 
 **Error codes**: `BRE_E_OK = 0`, `BRE_E_SYNTAX = 1`,
-`BRE_E_BACKREF_UNSUPPORTED = 2` (permanent per ADR 0009),
-`BRE_E_TOO_LARGE = 3`, `BRE_E_BAD_ANCHOR = 4`.
+`BRE_E_BACKREF_UNSUPPORTED = 2` (**reserved** since 1.2.0 — never
+emitted), `BRE_E_TOO_LARGE = 3`, `BRE_E_BAD_ANCHOR = 4` (reserved),
+`BRE_E_BAD_BACKREF = 5` (**1.2.0** — `\N` names a group not closed at
+that point in its branch), match-time `BRE_E_STEP_LIMIT = 6` (**1.2.0** —
+the backreference matcher's budget or stack ran out; the match / search
+answers no match / `-1`, and a search does not try later starts).
 
 **Limits**: `BRE_MAX_INSTRS = 4096`, `BRE_MAX_CLASSES = 64`,
 `BRE_MAX_SAVES = 20` (10 groups × 2). Patterns at boundary error
-with `BRE_E_TOO_LARGE` or `BRE_E_SYNTAX`.
+with `BRE_E_TOO_LARGE` or `BRE_E_SYNTAX`. The backreference matcher's
+stack starts at 32 KB and grows to at most 2^24 words; it holds at most 2
+words per step, so under the default budget it stays under ~16 MB.
 
 ## niyama_re2 — RE2 flavor (linear-time-guaranteed)
 
@@ -53,7 +71,8 @@ untrusted input (per ADR 0003).
 
 | Function | Returns | Notes |
 |----------|---------|-------|
-| `niyama_re2_compile(pat)` | nfa pointer or `0` | |
+| `niyama_re2_compile(pat)` | nfa pointer or `0` | leftmost-first, as RE2 |
+| `niyama_re2_compile_opts(pat, flags)` | nfa pointer or `0` | **1.2.0** — `RE2_FLAG_LONGEST = 1`: leftmost-longest for every call on this NFA (Google RE2's `longest_match`) |
 | `niyama_re2_match(nfa, s)` | `0` / `1` | |
 | `niyama_re2_search(nfa, s)` | offset or `-1` | |
 | `niyama_re2_search_at(nfa, s, len, from)` | offset or `-1` | |
@@ -66,7 +85,11 @@ untrusted input (per ADR 0003).
 `RE2_E_BACKREF_UNSUPPORTED = 2` (structural — guarantees linear time),
 `RE2_E_LOOKAROUND_UNSUPPORTED = 3`, `RE2_E_ATOMIC_UNSUPPORTED = 4`,
 `RE2_E_RECURSION_UNSUPPORTED = 5`, `RE2_E_TOO_LARGE = 6`,
-`RE2_E_DUPLICATE_NAME = 7`, `RE2_E_BAD_PROPERTY = 8`.
+`RE2_E_DUPLICATE_NAME = 7`, `RE2_E_BAD_PROPERTY = 8`,
+`RE2_E_INVALID_FLAGS = 9` (**1.2.0** — unknown `compile_opts` flag bit).
+
+A search is one O(N × M) pass (since 1.2.0; it restarted at every byte
+offset before) and starts a match only on a codepoint boundary.
 
 **Limits**: same as bre, plus `RE2_MAX_NAMES = 9`,
 `RE2_NAME_MAX_LEN = 31`.
