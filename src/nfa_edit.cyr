@@ -58,10 +58,14 @@ var _NFA_LIT_MAX = 16;
 var _NFA_LIT_BLOCK = 104;      # 8 + _NFA_LITS * (8 + _NFA_LIT_MAX)
 var _nfa_lit_block = 0;        # the compile's block, copied into the NFA
 
-# Lazy init of the shared scratch; retries whatever a refused alloc() left 0.
+var _nfa_resets = 0;           # 1.2.2: the heap's reset count when the shared scratch was taken (cx, agnos)
+
+# Lazy init of the shared scratch; retries whatever a refused allocation left 0, and takes it again after a reset
+# (cx, agnos) took it back.
 fn _nfa_init(): i64 {
-    if (_nfa_slot == 0) { _nfa_slot = alloc(8); }
-    if (_nfa_lit_block == 0) { _nfa_lit_block = alloc(_NFA_LIT_BLOCK); }
+    if (_nfa_resets != _ny_heap_resets()) { _nfa_slot = 0; _nfa_lit_block = 0; _nfa_resets = _ny_heap_resets(); }
+    if (_nfa_slot == 0) { _nfa_slot = _ny_keep(8); }
+    if (_nfa_lit_block == 0) { _nfa_lit_block = _ny_keep(_NFA_LIT_BLOCK); }
     return 0;
 }
 

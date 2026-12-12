@@ -5,7 +5,8 @@
 
 ## Version
 
-**1.2.1** — the P(-1) sweep before the 1.3.0 band, cut 2026-12-05
+**1.2.2** — the engines' lazy scratch outlives `alloc_reset()` (a private mapping natively; cx / agnos the global
+heap with a reset count), pin cyrius 6.7.19, cut 2026-12-12. Before it: **1.2.1** — the P(-1) sweep before the 1.3.0 band, cut 2026-12-05
 ([audit](../audit/2026-12-05-audit.md),
 [ADR 0014](../adr/0014-hardening-budgets-nesting-compile-scratch-literals.md);
 the user tags it). A patch: no surface or header change, no answer change

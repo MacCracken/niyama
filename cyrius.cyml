@@ -4,7 +4,7 @@ version = "${file:VERSION}"
 description = "niyama — additional regex engines (bre, re2, pcre, fuzzy, vim) for the AGNOS-lineage Cyrius ecosystem; foldable into stdlib per sandhi pattern"
 license = "GPL-3.0-only"
 language = "cyrius"
-cyrius = "6.7.18"
+cyrius = "6.7.19"
 
 [build]
 entry = "src/main.cyr"
@@ -12,7 +12,7 @@ test = "src/test.cyr"
 output = "niyama"
 
 [deps]
-stdlib = ["string", "fmt", "alloc", "io", "vec", "str", "syscalls", "assert", "unicode"]
+stdlib = ["string", "fmt", "alloc", "io", "vec", "str", "syscalls", "assert", "unicode", "mmap"]
 
 # `[lib]` drives `cyrius distlib` — concatenates the listed modules
 # into `dist/niyama.cyr` for downstream consumers. Single-pass
@@ -20,6 +20,7 @@ stdlib = ["string", "fmt", "alloc", "io", "vec", "str", "syscalls", "assert", "u
 # Order: shared (posix_classes / unicode_props) → engines.
 [lib]
 modules = [
+    "src/keep.cyr",
     "src/nfa_edit.cyr",
     "src/posix_classes.cyr",
     "src/unicode_props.cyr",

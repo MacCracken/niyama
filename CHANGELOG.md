@@ -4,6 +4,33 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [1.2.2] — 2026-12-12
+
+The engines' lazy scratch outlives `alloc_reset()`. **Pin: cyrius 6.7.19** (was 6.7.18): the cx / agnos arm uses
+6.7.19's `_alloc_unscoped` and heap-reset counts. The bundle's Requires gains `lib/mmap.cyr`. The public API is
+unchanged.
+
+### Fixed
+
+- **A search after `alloc_reset()` no longer writes into the program's memory.** bre, re2, pcre, vim and fuzzy each
+  set their matcher memo, queues and stacks up once with `alloc()` (47 lazy allocations, and the shared
+  `_nfa_init` scratch) and kept them for the life of the process. `alloc_reset()` zeroed them and handed their
+  memory to the program's next allocations while the engine still wrote there — measured at 1.2.1: 125 / 111 / 84
+  / 33 planted words changed by a search through re2 / pcre / vim / fuzzy after a reset and a 2 MiB plant (cyrius
+  `docs/development/issues/2026-12-11-niyama-matcher-memos-do-not-survive-alloc-reset.md` measured 696 bytes through
+  bre). The scratch now comes from `_ny_keep` (`src/keep.cyr`, first in the bundle): a private anonymous mapping,
+  which no reset touches, bounded by `ALLOC_MAX` as each `alloc()` was; on cx and agnos, which have no mapping, the
+  global heap whatever `alloc_push` scope is open, and every lazy init asks `_ny_heap_resets()` whether a reset has
+  taken it back since — the shape of cyrius 6.7.19's `lib/regex.cyr`. The bre / pcre backtrack stacks grow through
+  `_ny_keep` too, and give the outgrown mapping back. Test: `tests/survives_alloc_reset.tcyr` (14 rows: each engine
+  before and after a reset and a plant — the right offsets, no planted word changed); 9 / 14 at 1.2.1 (5 red),
+  14 / 14 natively and on cx.
+
+### Changed
+
+- `src/keep.cyr` is new and listed first in `[lib] modules`; a program or test that includes the engine sources
+  directly includes `lib/mmap.cyr` and `src/keep.cyr` before them (the tests do). `[deps] stdlib` gains `mmap`.
+
 ## [1.2.1] — 2026-12-05
 
 The P(-1) sweep before the 1.3.0 band: a probe-driven security review of all

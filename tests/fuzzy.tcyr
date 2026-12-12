@@ -9,6 +9,8 @@ include "lib/string.cyr"
 include "lib/str.cyr"
 include "lib/assert.cyr"
 include "lib/unicode/normalize.cyr"
+include "lib/mmap.cyr"
+include "src/keep.cyr"
 include "src/fuzzy.cyr"
 
 # Distance from `pat` to all of `s` (default k); -1 when `pat` does not compile.

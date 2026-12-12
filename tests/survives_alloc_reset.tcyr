@@ -1,0 +1,93 @@
+# tests/survives_alloc_reset.tcyr — 1.2.2: every engine's lazy scratch outlives alloc_reset().
+#
+# Each engine set its matcher memo, queues and stacks up once with alloc() and kept them, so alloc_reset()
+# zeroed them and issued their memory again while the engine still wrote there: a search after a reset wrote
+# into the program's next allocations (cyrius issues/2026-12-11-niyama-matcher-memos-do-not-survive-alloc-reset.md
+# measured 696 planted bytes changed through bre). Per engine: search, alloc_reset(), plant PLANT bytes of 0x55
+# where the heap restarts, compile again, search: the offsets are right and no planted word changed. Natively the
+# scratch is a private mapping; on cx it is the global heap, taken again after the reset (src/keep.cyr).
+include "lib/alloc.cyr"
+include "lib/string.cyr"
+include "lib/assert.cyr"
+include "lib/vec.cyr"
+include "lib/str.cyr"
+include "lib/unicode/categories.cyr"
+include "lib/unicode/casefold.cyr"
+include "lib/unicode/normalize.cyr"
+include "lib/mmap.cyr"
+include "src/keep.cyr"
+include "src/nfa_edit.cyr"
+include "src/posix_classes.cyr"
+include "src/unicode_props.cyr"
+include "src/bre.cyr"
+include "src/re2.cyr"
+include "src/pcre.cyr"
+include "src/vim.cyr"
+include "src/fuzzy.cyr"
+
+var PLANT = 2097152;
+
+fn _sr_plant(): i64 {
+    var p = alloc(PLANT);
+    if (p == 0) { return 0; }
+    memset(p, 0x55, PLANT);
+    return p;
+}
+
+# The planted words that changed; -1 with no plant.
+fn _sr_changed(p): i64 {
+    if (p == 0) { return 0 - 1; }
+    var hit = 0;
+    var i = 0;
+    while (i < PLANT) {
+        if (load64(p + i) != 0x5555555555555555) { hit = hit + 1; }
+        i = i + 8;
+    }
+    return hit;
+}
+
+fn main(): i64 {
+    alloc_init();
+    test_group("bre");
+    assert_eq(niyama_bre_search(niyama_bre_compile("a\\+b"), "xxaaab"), 2, "bre before the reset");
+    alloc_reset();
+    var p = _sr_plant();
+    assert_eq(niyama_bre_search(niyama_bre_compile("a\\+b"), "zzzaab"), 3, "bre after the reset and a plant");
+    assert_eq(_sr_changed(p), 0, "bre wrote no planted word");
+
+    test_group("re2");
+    alloc_reset();
+    assert_eq(niyama_re2_search(niyama_re2_compile("a+b"), "xxaaab"), 2, "re2 before the reset");
+    alloc_reset();
+    p = _sr_plant();
+    assert_eq(niyama_re2_search(niyama_re2_compile("a+b"), "zzzaab"), 3, "re2 after the reset and a plant");
+    assert_eq(_sr_changed(p), 0, "re2 wrote no planted word");
+
+    test_group("pcre");
+    alloc_reset();
+    assert_eq(niyama_pcre_search(niyama_pcre_compile("a+b"), "xxaaab"), 2, "pcre before the reset");
+    alloc_reset();
+    p = _sr_plant();
+    assert_eq(niyama_pcre_search(niyama_pcre_compile("a+b"), "zzzaab"), 3, "pcre after the reset and a plant");
+    assert_eq(_sr_changed(p), 0, "pcre wrote no planted word");
+
+    test_group("vim");
+    alloc_reset();
+    assert_eq(niyama_vim_search(niyama_vim_compile("a\\+b"), "xxaaab"), 2, "vim before the reset");
+    alloc_reset();
+    p = _sr_plant();
+    assert_eq(niyama_vim_search(niyama_vim_compile("a\\+b"), "zzzaab"), 3, "vim after the reset and a plant");
+    assert_eq(_sr_changed(p), 0, "vim wrote no planted word");
+
+    test_group("fuzzy");
+    alloc_reset();
+    var f0 = niyama_fuzzy_search(niyama_fuzzy_compile("hello"), "say helo there");
+    alloc_reset();
+    p = _sr_plant();
+    assert_eq(niyama_fuzzy_search(niyama_fuzzy_compile("hello"), "say helo there"), f0, "fuzzy after the reset: the same answer");
+    assert_eq(_sr_changed(p), 0, "fuzzy wrote no planted word");
+    return assert_summary();
+}
+
+var r = main();
+syscall(60, r);

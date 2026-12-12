@@ -145,6 +145,7 @@ var _bre_cls_space = 0;
 # Process-lifetime scratch buffers for the matcher (lazy-init), plus
 # a quantifier-unroll splits scratch for the compiler.
 var _bre_m_init = 0;
+var _bre_m_resets = 0;   # 1.2.2: the heap's reset count at the last lazy init (cx, agnos)
 # 1.2.1 — the NFA every compile builds in; a success is copied out of it
 # right-sized by _nfa_publish (process-lifetime, allocated by the lazy init).
 var _bre_cnfa = 0;
@@ -221,24 +222,25 @@ var _bre_last_step_count = 0;
 
 fn _bre_lazy_init(): i64 {
     _nfa_init();
+    if (_bre_m_init == 1) { if (_bre_m_resets != _ny_heap_resets()) { _bre_m_init = 0; } }
     if (_bre_m_init == 1) { return 0; }
-    _bre_m_cur     = alloc(8 + BRE_MAX_INSTRS * 168);
-    _bre_m_next    = alloc(8 + BRE_MAX_INSTRS * 168);
-    _bre_m_lastgen = alloc(BRE_MAX_INSTRS * 8);
-    _bre_q_splits  = alloc(BRE_MAX_QSPLITS * 8);
-    _bre_tmpl      = alloc(BRE_MAX_INSTRS * 16);
-    _bre_m_saves   = alloc(BRE_MAX_SAVES * 8);
-    _bre_m_msaves  = alloc(BRE_MAX_SAVES * 8);
-    _bre_m_seed    = alloc(BRE_MAX_SAVES * 8);
-    _bre_bt        = alloc(_BRE_BT_INIT * 8);
-    _bre_bt_slots  = alloc((BRE_MAX_SAVES + BRE_MAX_INSTRS) * 8);
+    _bre_m_cur     = _ny_keep(8 + BRE_MAX_INSTRS * 168);
+    _bre_m_next    = _ny_keep(8 + BRE_MAX_INSTRS * 168);
+    _bre_m_lastgen = _ny_keep(BRE_MAX_INSTRS * 8);
+    _bre_q_splits  = _ny_keep(BRE_MAX_QSPLITS * 8);
+    _bre_tmpl      = _ny_keep(BRE_MAX_INSTRS * 16);
+    _bre_m_saves   = _ny_keep(BRE_MAX_SAVES * 8);
+    _bre_m_msaves  = _ny_keep(BRE_MAX_SAVES * 8);
+    _bre_m_seed    = _ny_keep(BRE_MAX_SAVES * 8);
+    _bre_bt        = _ny_keep(_BRE_BT_INIT * 8);
+    _bre_bt_slots  = _ny_keep((BRE_MAX_SAVES + BRE_MAX_INSTRS) * 8);
     # v1.0.9 — alloc() returns 0 on exhaustion (lib/alloc.cyr). Every pointer
     # above is dereferenced unconditionally by the compiler and matcher, so an
     # unchecked 0 turned heap exhaustion into a write to the NULL page. Bail
     # WITHOUT setting the init flag, so a later call retries rather than
     # running on half-initialised state. (1.2.0: the checks now come before the
     # first store through these pointers, not after it.)
-    _bre_cnfa = alloc(BRE_NFA_HEADER_SIZE + BRE_MAX_INSTRS * 16 + BRE_MAX_CLASSES * 32);
+    _bre_cnfa = _ny_keep(BRE_NFA_HEADER_SIZE + BRE_MAX_INSTRS * 16 + BRE_MAX_CLASSES * 32);
     if (_bre_cnfa == 0) { _bre_err = BRE_E_TOO_LARGE; return 0; }
     if (_nfa_ready() == 0) { _bre_err = BRE_E_TOO_LARGE; return 0; }
     if (_bre_m_cur == 0) { _bre_err = BRE_E_TOO_LARGE; return 0; }
@@ -263,6 +265,7 @@ fn _bre_lazy_init(): i64 {
     }
     _bre_bt_cap = _BRE_BT_INIT;
     _bre_m_init = 1;
+    _bre_m_resets = _ny_heap_resets();
     _bre_m_gen = 1;
     return 0;
 }
@@ -1383,13 +1386,14 @@ fn _bre_bt_grow(need, top): i64 {
     var ncap = _bre_bt_cap;
     while (ncap < need) { ncap = ncap * 2; }
     if (ncap > lim) { ncap = lim; }
-    var nb = alloc(ncap * 8);
+    var nb = _ny_keep(ncap * 8);
     if (nb == 0) { return 0 - 1; }
     var i = 0;
     while (i < top) {
         store64(nb + i * 8, load64(_bre_bt + i * 8));
         i = i + 1;
     }
+    _ny_drop(_bre_bt, _bre_bt_cap * 8);
     _bre_bt = nb;
     _bre_bt_cap = ncap;
     return 0;

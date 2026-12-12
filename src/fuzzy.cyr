@@ -74,6 +74,7 @@ var FUZZY_E_TEXT_TOO_LONG      = 4;
 
 # Process-lifetime scratch.
 var _fuzzy_init = 0;
+var _fuzzy_resets = 0;   # 1.2.2: the heap's reset count at the last lazy init (cx, agnos)
 var _fuzzy_row_a = 0;
 var _fuzzy_row_b = 0;
 var _fuzzy_last_err = 0;
@@ -102,15 +103,16 @@ var _fuzzy_fold_buf = 0;
 var _fuzzy_end_slot = 0;
 
 fn _fuzzy_lazy_init(): i64 {
+    if (_fuzzy_init == 1) { if (_fuzzy_resets != _ny_heap_resets()) { _fuzzy_init = 0; } }
     if (_fuzzy_init == 1) { return 0; }
-    _fuzzy_row_a = alloc((FUZZY_MAX_TEXT_LEN + 1) * 8);
-    _fuzzy_row_b = alloc((FUZZY_MAX_TEXT_LEN + 1) * 8);
-    _fuzzy_cp_slot = alloc(8);
-    _fuzzy_nfd_cps = alloc((FUZZY_MAX_TEXT_LEN + 1) * 8);
-    _fuzzy_nfd_out = alloc(FUZZY_MAX_TEXT_LEN + 1);
-    _fuzzy_nfd_step = alloc(_FUZZY_NFD_DEPTH * 32);
-    _fuzzy_fold_buf = alloc(FUZZY_MAX_TEXT_LEN + 1);
-    _fuzzy_end_slot = alloc(8);
+    _fuzzy_row_a = _ny_keep((FUZZY_MAX_TEXT_LEN + 1) * 8);
+    _fuzzy_row_b = _ny_keep((FUZZY_MAX_TEXT_LEN + 1) * 8);
+    _fuzzy_cp_slot = _ny_keep(8);
+    _fuzzy_nfd_cps = _ny_keep((FUZZY_MAX_TEXT_LEN + 1) * 8);
+    _fuzzy_nfd_out = _ny_keep(FUZZY_MAX_TEXT_LEN + 1);
+    _fuzzy_nfd_step = _ny_keep(_FUZZY_NFD_DEPTH * 32);
+    _fuzzy_fold_buf = _ny_keep(FUZZY_MAX_TEXT_LEN + 1);
+    _fuzzy_end_slot = _ny_keep(8);
     # v1.0.9 — alloc() returns 0 on exhaustion (lib/alloc.cyr). Every pointer
     # above is dereferenced unconditionally by the compiler and matcher, so an
     # unchecked 0 turned heap exhaustion into a write to the NULL page. Bail
@@ -125,6 +127,7 @@ fn _fuzzy_lazy_init(): i64 {
     if (_fuzzy_fold_buf == 0) { _fuzzy_last_err = FUZZY_E_PATTERN_TOO_LONG; return 0; }
     if (_fuzzy_end_slot == 0) { _fuzzy_last_err = FUZZY_E_PATTERN_TOO_LONG; return 0; }
     _fuzzy_init = 1;
+    _fuzzy_resets = _ny_heap_resets();
     return 0;
 }
 

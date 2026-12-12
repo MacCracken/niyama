@@ -114,6 +114,7 @@ var _vim_saw_ze = 0;      # if 1, suppress implicit final SAVE 1
 
 # Process-lifetime scratch (lazy-init).
 var _vim_m_init = 0;
+var _vim_m_resets = 0;   # 1.2.2: the heap's reset count at the last lazy init (cx, agnos)
 # 1.2.1 — the NFA every compile builds in; a success is copied out of it
 # right-sized by _nfa_publish (process-lifetime, allocated by the lazy init).
 var _vim_cnfa = 0;
@@ -159,23 +160,24 @@ var _vim_m_cp_slot = 0;
 
 fn _vim_lazy_init(): i64 {
     _nfa_init();
+    if (_vim_m_init == 1) { if (_vim_m_resets != _ny_heap_resets()) { _vim_m_init = 0; } }
     if (_vim_m_init == 1) { return 0; }
-    _vim_m_cur     = alloc(8 + VIM_MAX_INSTRS * 176);
-    _vim_m_next    = alloc(8 + VIM_MAX_INSTRS * 176);
-    _vim_m_lastgen = alloc(VIM_MAX_INSTRS * 8);
-    _vim_q_splits  = alloc(VIM_MAX_QSPLITS * 8);
-    _vim_tmpl      = alloc(VIM_MAX_INSTRS * 16);
-    _vim_m_saves   = alloc((VIM_MAX_SAVES + 1) * 8);
-    _vim_m_msaves  = alloc((VIM_MAX_SAVES + 1) * 8);
-    _vim_m_seed    = alloc((VIM_MAX_SAVES + 1) * 8);
-    _vim_m_cp_slot = alloc(8);
+    _vim_m_cur     = _ny_keep(8 + VIM_MAX_INSTRS * 176);
+    _vim_m_next    = _ny_keep(8 + VIM_MAX_INSTRS * 176);
+    _vim_m_lastgen = _ny_keep(VIM_MAX_INSTRS * 8);
+    _vim_q_splits  = _ny_keep(VIM_MAX_QSPLITS * 8);
+    _vim_tmpl      = _ny_keep(VIM_MAX_INSTRS * 16);
+    _vim_m_saves   = _ny_keep((VIM_MAX_SAVES + 1) * 8);
+    _vim_m_msaves  = _ny_keep((VIM_MAX_SAVES + 1) * 8);
+    _vim_m_seed    = _ny_keep((VIM_MAX_SAVES + 1) * 8);
+    _vim_m_cp_slot = _ny_keep(8);
     # v1.0.9 — alloc() returns 0 on exhaustion (lib/alloc.cyr). Every pointer
     # above is dereferenced unconditionally by the compiler and matcher, so an
     # unchecked 0 turned heap exhaustion into a write to the NULL page. Bail
     # WITHOUT setting the init flag, so a later call retries rather than
     # running on half-initialised state. 1.2.1 — the checks come before the
     # first store: the lastgen and seed fills below used to run first.
-    _vim_cnfa = alloc(VIM_NFA_HEADER_SIZE + VIM_MAX_INSTRS * 16 + VIM_MAX_CLASSES * 32);
+    _vim_cnfa = _ny_keep(VIM_NFA_HEADER_SIZE + VIM_MAX_INSTRS * 16 + VIM_MAX_CLASSES * 32);
     if (_vim_cnfa == 0) { _vim_err = VIM_E_TOO_LARGE; return 0; }
     if (_nfa_ready() == 0) { _vim_err = VIM_E_TOO_LARGE; return 0; }
     if (_vim_m_cur == 0) { _vim_err = VIM_E_TOO_LARGE; return 0; }
@@ -198,6 +200,7 @@ fn _vim_lazy_init(): i64 {
         k = k + 1;
     }
     _vim_m_init = 1;
+    _vim_m_resets = _ny_heap_resets();
     _vim_m_gen = 1;
     return 0;
 }

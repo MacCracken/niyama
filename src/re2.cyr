@@ -152,6 +152,7 @@ var _re2_flag_s = 0;
 
 # Process-lifetime scratch (lazy-init).
 var _re2_m_init = 0;
+var _re2_m_resets = 0;   # 1.2.2: the heap's reset count at the last lazy init (cx, agnos)
 # 1.2.1 — the NFA every compile builds in; a success is copied out of it
 # right-sized by _nfa_publish (process-lifetime, allocated by the lazy init).
 var _re2_cnfa = 0;
@@ -197,23 +198,24 @@ var _re2_m_nsaves = 20;
 
 fn _re2_lazy_init(): i64 {
     _nfa_init();
+    if (_re2_m_init == 1) { if (_re2_m_resets != _ny_heap_resets()) { _re2_m_init = 0; } }
     if (_re2_m_init == 1) { return 0; }
-    _re2_m_cur     = alloc(8 + RE2_MAX_INSTRS * 168);
-    _re2_m_next    = alloc(8 + RE2_MAX_INSTRS * 168);
-    _re2_m_lastgen = alloc(RE2_MAX_INSTRS * 8);
-    _re2_q_splits  = alloc(RE2_MAX_QSPLITS * 8);
-    _re2_tmpl      = alloc(RE2_MAX_INSTRS * 16);
-    _re2_m_saves   = alloc(RE2_MAX_SAVES * 8);
-    _re2_m_msaves  = alloc(RE2_MAX_SAVES * 8);
-    _re2_m_cp_slot = alloc(8);
-    _re2_m_seed    = alloc(RE2_MAX_SAVES * 8);
+    _re2_m_cur     = _ny_keep(8 + RE2_MAX_INSTRS * 168);
+    _re2_m_next    = _ny_keep(8 + RE2_MAX_INSTRS * 168);
+    _re2_m_lastgen = _ny_keep(RE2_MAX_INSTRS * 8);
+    _re2_q_splits  = _ny_keep(RE2_MAX_QSPLITS * 8);
+    _re2_tmpl      = _ny_keep(RE2_MAX_INSTRS * 16);
+    _re2_m_saves   = _ny_keep(RE2_MAX_SAVES * 8);
+    _re2_m_msaves  = _ny_keep(RE2_MAX_SAVES * 8);
+    _re2_m_cp_slot = _ny_keep(8);
+    _re2_m_seed    = _ny_keep(RE2_MAX_SAVES * 8);
     # v1.0.9 — alloc() returns 0 on exhaustion (lib/alloc.cyr). Every pointer
     # above is dereferenced unconditionally by the compiler and matcher, so an
     # unchecked 0 turned heap exhaustion into a write to the NULL page. Bail
     # WITHOUT setting the init flag, so a later call retries rather than
     # running on half-initialised state. (1.2.0: the checks now come before the
     # first store through these pointers, not after it.)
-    _re2_cnfa = alloc(RE2_NFA_HEADER_SIZE + RE2_MAX_INSTRS * 16 + RE2_MAX_CLASSES * 32
+    _re2_cnfa = _ny_keep(RE2_NFA_HEADER_SIZE + RE2_MAX_INSTRS * 16 + RE2_MAX_CLASSES * 32
       + RE2_MAX_NAMES * RE2_NAME_SLOT_SIZE);
     if (_re2_cnfa == 0) { _re2_err = RE2_E_TOO_LARGE; return 0; }
     if (_nfa_ready() == 0) { _re2_err = RE2_E_TOO_LARGE; return 0; }
@@ -237,6 +239,7 @@ fn _re2_lazy_init(): i64 {
         j = j + 1;
     }
     _re2_m_init = 1;
+    _re2_m_resets = _ny_heap_resets();
     _re2_m_gen = 1;
     return 0;
 }
