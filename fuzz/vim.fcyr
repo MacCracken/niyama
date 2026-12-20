@@ -229,7 +229,7 @@ fn main() {
 
     # === Invalid UTF-8 input (v0.9.0) ================================
     # vim's matcher is codepoint-stepped (mirrors re2). Same fallback:
-    # _uc_decode_utf8 returns 0xFFFD step=1 on invalid bytes.
+    # _uc_decode_utf8 reads a bad sequence as one 0xFFFD, 1 to 3 bytes.
     var bad = alloc(32);
 
     store8(bad,     128);

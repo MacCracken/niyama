@@ -228,8 +228,11 @@ appear at the public surface as required dependencies.
 - `unicode_canonical_decomp(cp, buf, cap)` and `_uc_canonical_reorder`
   — used by fuzzy's `FUZZY_FLAG_UNICODE_NFD` (since 1.2.1; it called
   `str_normalize(s, NFD)` before, and its output is byte-identical).
-- `_uc_decode_utf8(src, off, src_len, cp_out)` — used by re2/pcre/vim
-  matchers for codepoint extraction.
+- `_uc_decode_utf8(src, off, src_len, cp_out)` — used by the re2 / pcre /
+  vim matchers and fuzzy's NFD for codepoint extraction. Strict since 1.2.3
+  (cyrius 6.7.23): an overlong form, a surrogate and a value past U+10FFFF are one
+  U+FFFD and one step a byte, and a character cut short is one for all of
+  its bytes.
 
 Consumers must include `lib/unicode/categories.cyr`,
 `lib/unicode/casefold.cyr` and `lib/unicode/normalize.cyr` (transitively

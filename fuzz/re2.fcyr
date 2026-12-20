@@ -238,7 +238,7 @@ fn main() {
 
     # === Invalid UTF-8 input (v0.9.0) ================================
     # Validates the codepoint-stepping outer loop's _uc_decode_utf8
-    # fallback path (returns 0xFFFD step=1 on invalid sequences). Goal:
+    # fallback path (a bad sequence is one 0xFFFD, 1 to 3 bytes). Goal:
     # no crash, no infinite loop. Match result is irrelevant — the
     # assertion in fuzz_one is just "search returns an int >= -1."
     var bad = alloc(32);

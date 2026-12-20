@@ -110,10 +110,13 @@ amends ADR 0010 where needed.
    - Accept vim's plain `}` closer, `\{}`, `\{,n}` and reversed counts.
    - Refuse a stacked vim quantifier (`a**`), as vim does.
 
-**Candidate, not yet placed:** strict UTF-8 on the niyama side. Overlong,
-surrogate and F5–F7 sequences decode as one codepoint today, and invalid
-bytes in a pattern are accepted (RE2 refuses them). It changes answers on
-invalid input only.
+**Candidate, not yet placed:** refuse a pattern that is not UTF-8, as RE2
+does. It compiles today, each bad sequence read as U+FFFD or matched as its
+bytes. (The other half, strict reading of the subject, came with the stdlib's
+decoder in 1.2.3.) With it: in re2 and vim a backslash before a non-ASCII
+character never matches (`\é` against `é`), since the escape emits its first byte
+alone and the matcher steps whole characters; from 1.2.3 that holds for an
+escaped cut sequence too.
 
 ## Post-fold extension candidates
 

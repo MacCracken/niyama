@@ -4,6 +4,34 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [1.2.3] — 2026-12-19
+
+Text that is not UTF-8 is read strictly, as the stdlib reads it from cyrius 6.7.23. **Pin: cyrius 6.7.23** (was
+6.7.19), a released cyrius. The public API is unchanged. `dist/niyama.cyr` on its own needs 6.7.23 or later: its requires
+block names four `lib/unicode/` files that release added.
+
+### Fixed
+
+- ⚠ **An overlong form is no letter.** re2, pcre, vim and fuzzy read a code point with the stdlib's `_uc_decode_utf8`,
+  which took `C1 81` for `A`, so `\p{L}` matched it and `(?i)é` matched the overlong `É`: a filter could be passed a
+  character under another spelling. The decoder is strict from cyrius 6.7.23 (the user's decision there, D6, 2026-12-19), and
+  no engine source changes for it. What changes, on text that is not UTF-8 alone:
+  - an overlong form, a surrogate and a value past U+10FFFF are one U+FFFD and one step a byte (they were one character);
+  - a character cut short is one U+FFFD and one step for all the bytes it has (it was one a byte), so `^.$` matches
+    `E2 82` in re2 and vim, and `^\P{L}$` does in pcre too, whose `.` is a byte;
+  - a pattern's own bad bytes are read the same way in re2 and vim, and under `(?i)` in pcre;
+  - fuzzy's NFD distance from `A` to `C1 81` is 6, where it was 0.
+
+  bre reads bytes and is unchanged. A pattern may still hold bytes that are not UTF-8 (roadmap). `lib/niyama.cyr` as cyrius
+  6.7.23 vendors it, 1.2.2, already answers so, for it runs on the same decoder.
+- `\p{..}` and `(?i)` follow Unicode 18.0.0 (17.0.0), the stdlib's tables at this pin.
+
+### Changed
+
+- `tests/strict_utf8.tcyr` is new: 43 assertions over the five engines, 28 of them red on cyrius 6.7.19's stdlib.
+- A comment in `src/fuzzy.cyr` named a stdlib helper that is gone; another there and one each in `fuzz/vim.fcyr` and
+  `fuzz/re2.fcyr` gave the old step.
+
 ## [1.2.2] — 2026-12-12
 
 The engines' lazy scratch outlives `alloc_reset()`. **Pin: cyrius 6.7.19** (was 6.7.18): the cx / agnos arm uses

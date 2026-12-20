@@ -1,0 +1,127 @@
+# tests/strict_utf8.tcyr — 1.2.3: text that is not UTF-8, in every engine that reads code points.
+#
+# re2, pcre, vim and fuzzy read a code point with the stdlib's _uc_decode_utf8, and from cyrius 6.7.23 that decoder is
+# strict: an overlong form, a surrogate and a value past U+10FFFF are no characters, each of their bytes is one U+FFFD and
+# one step, and a character cut short is one U+FFFD and one step for all the bytes it has. Until then an overlong
+# `C1 81` was the letter A to `\p{L}` (a filter that let it through had let an `A` through under another spelling),
+# and a cut character was one step a byte. bre reads bytes, and answers as it always did.
+include "lib/alloc.cyr"
+include "lib/string.cyr"
+include "lib/assert.cyr"
+include "lib/vec.cyr"
+include "lib/str.cyr"
+include "lib/unicode/categories.cyr"
+include "lib/unicode/casefold.cyr"
+include "lib/unicode/normalize.cyr"
+include "lib/mmap.cyr"
+include "src/keep.cyr"
+include "src/nfa_edit.cyr"
+include "src/posix_classes.cyr"
+include "src/unicode_props.cyr"
+include "src/bre.cyr"
+include "src/re2.cyr"
+include "src/pcre.cyr"
+include "src/vim.cyr"
+include "src/fuzzy.cyr"
+
+# Compile `pat` and match it at the start of the subject; -1 when it does not compile.
+fn _su_re2(pat, s): i64 {
+    var h = niyama_re2_compile(pat);
+    if (h == 0) { return 0 - 1; }
+    return niyama_re2_match(h, s);
+}
+fn _su_pcre(pat, s): i64 {
+    var h = niyama_pcre_compile(pat);
+    if (h == 0) { return 0 - 1; }
+    return niyama_pcre_match(h, s);
+}
+fn _su_vim(pat, s): i64 {
+    var h = niyama_vim_compile(pat);
+    if (h == 0) { return 0 - 1; }
+    return niyama_vim_match(h, s);
+}
+fn _su_bre(pat, s): i64 {
+    var h = niyama_bre_compile(pat);
+    if (h == 0) { return 0 - 1; }
+    return niyama_bre_match(h, s);
+}
+# The distance from `pat` to `s`, both in NFD.
+fn _su_nfd(pat, s): i64 {
+    var h = niyama_fuzzy_compile_opts(pat, 0, FUZZY_FLAG_UNICODE_NFD);
+    if (h == 0) { return 0 - 2; }
+    return niyama_fuzzy_distance(h, s);
+}
+
+# n bytes 0x80, NUL-terminated.
+fn _su_stray(n): i64 {
+    var p = alloc(n + 1);
+    var i = 0;
+    while (i < n) { store8(p + i, 128); i = i + 1; }
+    store8(p + n, 0);
+    return p;
+}
+
+fn main(): i64 {
+    alloc_init();
+
+    test_group("strict-utf8: no letter under another spelling");
+    assert_eq(_su_re2("\\p{L}", "A"), 1, "re2: A is a letter");
+    assert_eq(_su_re2("\\p{L}", "\xc1\x81"), 0, "re2: an overlong A is none");
+    assert_eq(_su_pcre("\\p{L}", "\xc1\x81"), 0, "pcre: nor here");
+    assert_eq(_su_vim("\\p{L}", "\xc1\x81"), 0, "vim: nor here");
+    assert_eq(_su_re2("(?i)é", "É"), 1, "re2: (?i) folds a two-byte letter");
+    assert_eq(_su_re2("(?i)é", "\xe0\x83\x89"), 0, "re2: not its overlong form");
+    assert_eq(_su_pcre("(?i)é", "É"), 1, "pcre: (?i) folds it too");
+    assert_eq(_su_pcre("(?i)é", "\xe0\x83\x89"), 0, "pcre: nor its overlong form");
+
+    test_group("strict-utf8: a step a bad byte");
+    assert_eq(_su_re2("^..$", "\xc1\x81"), 1, "re2: an overlong form is two steps");
+    assert_eq(_su_re2("^.$", "\xc1\x81"), 0, "re2: (not one)");
+    assert_eq(_su_vim("^..$", "\xc1\x81"), 1, "vim: two steps");
+    assert_eq(_su_vim("^.$", "\xc1\x81"), 0, "vim: (not one)");
+    assert_eq(_su_re2("^...$", "\xed\xa0\x80"), 1, "re2: a surrogate is three");
+    assert_eq(_su_re2("^.$", "\xed\xa0\x80"), 0, "re2: (not one)");
+    assert_eq(_su_vim("^...$", "\xed\xa0\x80"), 1, "vim: three");
+    assert_eq(_su_re2("^....$", "\xf5\x80\x80\x80"), 1, "re2: a lead past F4 and three more are four");
+    assert_eq(_su_vim("^....$", "\xf5\x80\x80\x80"), 1, "vim: four");
+    assert_eq(_su_re2("^....$", "\xf4\x90\x80\x80"), 1, "re2: a value past U+10FFFF is four");
+    assert_eq(_su_vim("^....$", "\xf4\x90\x80\x80"), 1, "vim: four");
+    assert_eq(_su_pcre("^\\P{L}\\P{L}$", "\xc1\x81"), 1, "pcre: \\P takes an overlong form in two steps");
+    assert_eq(_su_bre("^..$", "\xc1\x81"), 1, "bre: bytes, as ever");
+
+    test_group("strict-utf8: a character cut short is one step");
+    assert_eq(_su_re2("^.$", "\xe2\x82"), 1, "re2: two bytes of three");
+    assert_eq(_su_re2("^.$", "\xf0\x9f\x98"), 1, "re2: three bytes of four");
+    assert_eq(_su_vim("^.$", "\xe2\x82"), 1, "vim: two bytes of three");
+    assert_eq(_su_vim("^.$", "\xf0\x9f\x98"), 1, "vim: three bytes of four");
+    assert_eq(_su_re2("^.a$", "\xe2\x82a"), 1, "re2: the text goes on after it");
+    assert_eq(niyama_re2_search(niyama_re2_compile("a"), "\xe2\x82a"), 2, "re2: at its own offset");
+    assert_eq(niyama_vim_search(niyama_vim_compile("a"), "\xe2\x82a"), 2, "vim: at its own offset");
+    assert_eq(_su_re2("^.$", "€"), 1, "re2: (a whole one is one step)");
+    assert_eq(_su_pcre("^\\P{L}$", "\xe2\x82"), 1, "pcre: \\P takes two bytes of three in one");
+    assert_eq(_su_pcre("^\\P{L}\\P{L}$", "\xe2\x82"), 0, "pcre: (not in two)");
+    assert_eq(_su_pcre("^.$", "\xe2\x82"), 0, "pcre: its `.` is a byte, as ever");
+
+    test_group("strict-utf8: a pattern that is not UTF-8");
+    # It compiles, and a bad sequence in it is one U+FFFD, which any bad sequence of the subject is.
+    assert_eq(_su_re2("^\xe2\x82$", "\xe2\x82"), 1, "re2: a cut character is itself");
+    assert_eq(_su_re2("^\xe2\x82$", "\xf0\x9f\x98"), 1, "re2: and another cut character");
+    assert_eq(_su_vim("^\xe2\x82$", "\xe2\x82"), 1, "vim: itself");
+    assert_eq(_su_vim("^\xe2\x82$", "\xf0\x9f\x98"), 1, "vim: and another");
+    assert_eq(_su_pcre("(?i)^\xe2\x82$", "\xe2\x82"), 1, "pcre: itself, under (?i)");
+
+    test_group("strict-utf8: fuzzy's NFD");
+    assert_eq(_su_nfd("A", "\xc1\x81"), 6, "an overlong A is two U+FFFD, six bytes from A (it was 0)");
+    assert_eq(_su_nfd("\xef\xbf\xbd", "\xe2\x82"), 0, "a cut character is one U+FFFD");
+    var hx = niyama_fuzzy_compile_opts("x", 0, FUZZY_FLAG_UNICODE_NFD);
+    assert_eq(niyama_fuzzy_search(hx, "\xe2\x82x"), 2, "an offset is the subject's, not the normalized copy's");
+    # A bad byte grows to three: 1,365 of them are 4,095 bytes of the 4,096 the engine takes.
+    assert_eq(niyama_fuzzy_distance(hx, _su_stray(1365)), 4095, "1,365 stray bytes fit");
+    assert_eq(niyama_fuzzy_distance(hx, _su_stray(1366)), 0 - 1, "1,366 do not");
+    assert_eq(niyama_fuzzy_last_error(), FUZZY_E_TEXT_TOO_LONG, "... and say so");
+
+    return assert_summary();
+}
+
+var exit_code = main();
+syscall(60, exit_code);

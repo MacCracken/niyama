@@ -443,7 +443,7 @@ fn _fuzzy_utf8_len(cp): i64 {
 }
 
 # 1.2.1 — append the full canonical decomposition of `cp`, the leaves
-# stdlib's _uc_decompose_cp_recursive produces, in the same order. With
+# stdlib's str_normalize(_, NFD) writes for it, in the same order. With
 # `store` 0 it only counts their UTF-8 bytes into _fuzzy_nfd_bytes. -1 once
 # the output would pass FUZZY_MAX_TEXT_LEN bytes.
 fn _fuzzy_decomp(cp, depth, store): i64 {
@@ -474,7 +474,7 @@ fn _fuzzy_decomp(cp, depth, store): i64 {
 
 # 1.2.1 — NFD of `s[0..slen)` into _fuzzy_nfd_out (NUL-terminated); returns
 # its byte length, or -1 when that would pass FUZZY_MAX_TEXT_LEN. The same
-# steps as stdlib str_normalize(_, NFD) — decode (a bad byte is U+FFFD),
+# steps as stdlib str_normalize(_, NFD) — decode (a bad sequence is U+FFFD),
 # decompose, canonical reorder, encode — on process-lifetime buffers. The
 # reorder only permutes, so the length is known before it runs.
 fn _fuzzy_nfd(s, slen): i64 {
