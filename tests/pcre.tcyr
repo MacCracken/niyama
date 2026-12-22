@@ -831,6 +831,15 @@ fn main() {
     }
     assert_eq(lh, 0, "20 searches of 100,000 starts miss");
     assert_eq(niyama_pcre_search(lc, "aab"), 2, "... and it still matches");
+    # 1.2.4 — a call's bounds are found when the pattern compiles. The matcher
+    # scanned the program for them at every call, one step however long it is:
+    # this search took 3 s at the default step limit.
+    var many = niyama_pcre_compile(t_units(1, "(?<x>)", t_units(4000, "(?P>x)", "b")));
+    var many_at = many + load64(many + PCRE_OFF_INSTRS_OFF) + 3 * 16;
+    assert_eq(load64(many_at) & 0xFF, PCRE_OP_RECURSE, "the program's first call");
+    assert_eq(load64(many_at + 8), 1 | (2 << 32), "... holds its group's bounds");
+    assert_eq(niyama_pcre_search(many, "aab"), 2, "4,000 calls match");
+    assert_eq(niyama_pcre_last_step_count(), 36014, "... in the steps they always took");
     # 1.2.4 — the matcher has one slot per loop id, PCRE_MAX_INSTRS of them. An
     # atom `{0}` drops kept its ids, so the count grew with the pattern: 5,000 of
     # them cleared 5,020 slots of the 4,116 on every run, and 20,000 ran off the
