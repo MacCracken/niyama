@@ -1610,9 +1610,9 @@ fn _pcre_apply_star_inline(body_start, lazy): i64 {
     return 0;
 }
 
-# `loop_start` and `name_start` are _pcre_loop_n and _pcre_name_n as they were
+# `loop_start` and `cap_start` are _pcre_loop_n and _pcre_capture_n as they were
 # before the atom at `atom_start`.
-fn _pcre_apply_brace_q(atom_start, loop_start, name_start): i64 {
+fn _pcre_apply_brace_q(atom_start, loop_start, cap_start): i64 {
     if (_pcre_instr_n == atom_start) { _pcre_err = PCRE_E_SYNTAX; return 0; }
     # v1.0.9 — snapshot the compiled atom; repetitions are relocated copies.
     var tmpl_n = _pcre_tmpl_save(atom_start, _pcre_instr_n);
@@ -1661,11 +1661,13 @@ fn _pcre_apply_brace_q(atom_start, loop_start, name_start): i64 {
             _pcre_apply_star_inline(ts, lazy);
         } else {
             if (n_max == 0) {
-                if (_pcre_name_n > name_start) {
+                if (_pcre_capture_n > cap_start) {
                     # 1.2.4 — `(?<x>..){0}` defines x without matching it here, and
                     # (?P>x) can call it: keep the body, behind a JMP over it. It
                     # was dropped with its name kept, so the pattern compiled and
-                    # each call failed at match time with nothing said.
+                    # each call failed at match time with nothing said. A group
+                    # with no name can be called too, when a later branch of the
+                    # same `(?|...)` names its number: `(?|(a){0}|(?<x>b))(?P>x)`.
                     var skip = _pcre_emit_jmp(0);
                     if (_pcre_err != PCRE_E_OK) { return 0; }
                     _pcre_tmpl_append(atom_start, tmpl_n);
@@ -1743,7 +1745,7 @@ fn _pcre_apply_brace_q(atom_start, loop_start, name_start): i64 {
 fn _pcre_parse_atom(): i64 {
     var atom_start = _pcre_instr_n;
     var loop_start = _pcre_loop_n;
-    var name_start = _pcre_name_n;
+    var cap_start = _pcre_capture_n;
     _pcre_parse_primary();
     if (_pcre_err != PCRE_E_OK) { return 0; }
     if (_pcre_pos >= _pcre_pat_len) { return 0; }
@@ -1752,7 +1754,7 @@ fn _pcre_parse_atom(): i64 {
         _pcre_apply_simple_q(atom_start, c);
     }
     elif (c == 123) {
-        _pcre_apply_brace_q(atom_start, loop_start, name_start);
+        _pcre_apply_brace_q(atom_start, loop_start, cap_start);
     }
     return 0;
 }

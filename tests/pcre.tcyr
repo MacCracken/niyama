@@ -506,6 +506,10 @@ fn main() {
     # The branches of a (?|...) share a number: a call runs the first one's group.
     assert_eq(t_match("^(?|(?<x>a)c|(b)d)(?P>x)$", "aca"),  1, "branch-reset group: its body alone");
     assert_eq(t_match("^(?|(?<x>a)c|(b)d)(?P>x)$", "acac"), 0, "branch-reset group: not the branch's rest");
+    # ... also when `{0}` drops that group, which then has no name of its own.
+    assert_eq(t_match("^(?|(a){0}|(?<x>b))(?P>x)$", "ba"), 1, "branch-reset {0} group: the call runs it");
+    assert_eq(t_match("^(?|(a){0}|(?<x>b))(?P>x)$", "bb"), 0, "... and not the named branch's");
+    assert_eq(t_match("^(?|(?:c(a)c){0}|(?<x>b))(?P>x)$", "a"), 1, "... inside a {0} atom");
     # 1.2.4 — `(?<x>..){0}` defines a group to call and matches nothing itself.
     # Its body was dropped, so the call failed without a word. PCRE2's answers.
     var r_def = niyama_pcre_compile("(?<q>\"[^\"]*\"){0}^(?P>q),(?P>q)$");
