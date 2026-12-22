@@ -196,7 +196,7 @@ var _pcre_instr_n = 0;
 var _pcre_class_n = 0;
 var _pcre_capture_n = 0;
 # 1.2.1 — group nesting depth while parsing, and its ceiling: PCRE2's default ("parentheses are too deeply nested").
-# The parser recurses once per group, and `(?:` emits no instruction, so the
+# The parser recurses once per group, a conditional included (since 1.2.4), and `(?:` emits no instruction, so the
 # MAX_INSTRS ceiling never bounded the depth: a pattern of ~20,000 nested
 # `(?:` overflowed the native stack (SIGSEGV). Deeper is PCRE_E_TOO_LARGE.
 var _pcre_depth = 0;
@@ -1092,6 +1092,14 @@ fn _pcre_parse_group_intro(): i64 {
         _pcre_pos = _pcre_pos + 1;  # past `)` of condition
         # Emit COND with placeholder no_pc.
         var cond_pc = _pcre_emit_raw(PCRE_OP_COND | (group_idx << 32), 0);
+        if (_pcre_err != PCRE_E_OK) { return 0; }
+        # 1.2.4 — a conditional is a group: it counts toward the nesting cap. Its
+        # branches are parsed from here, past _pcre_parse_primary's count, so
+        # `(?(1)` nested 15,000 deep ran the native stack out (3,000 on a cyrius
+        # thread's 2 MiB): once COND's emit fails the instruction ceiling no
+        # longer stops the descent either.
+        _pcre_depth = _pcre_depth + 1;
+        if (_pcre_depth > _PCRE_MAX_DEPTH) { _pcre_err = PCRE_E_TOO_LARGE; return 0; }
         # Parse YES body.
         _pcre_parse_concat();
         if (_pcre_err != PCRE_E_OK) { return 0; }
@@ -1110,6 +1118,7 @@ fn _pcre_parse_group_intro(): i64 {
             _pcre_err = PCRE_E_SYNTAX; return 0;
         }
         _pcre_pos = _pcre_pos + 1;  # past final `)`
+        _pcre_depth = _pcre_depth - 1;
         var end_pc = _pcre_instr_n;
         if (jmp_pc >= 0) { _pcre_patch_arg1(jmp_pc, end_pc); }
         else              { _pcre_patch_arg2(cond_pc, end_pc); }

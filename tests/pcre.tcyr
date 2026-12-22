@@ -67,6 +67,11 @@ fn t_units(n, unit, tail) {
     return b;
 }
 
+# `(a)`, then `n` copies of the opener `open` and `n` closing parentheses.
+fn t_nested(n, open) {
+    return t_units(1, "(a)", t_units(n, open, t_units(n, ")", "")));
+}
+
 # Run every test group; the exit code is the failure count.
 fn main() {
     alloc_init();
@@ -714,6 +719,13 @@ fn main() {
     var d250 = deep + 47250;             # the innermost 250 opens
     store8(deep + 48251, 0);             # ... and 250 closes
     assert_neq(niyama_pcre_compile(d250), 0, "250 nested groups compile");
+    # 1.2.4 — a conditional group counts too: `(?(1)` nested 15,000 deep was
+    # SIGSEGV. On both sides of the `|`, and a closed one leaves its level.
+    assert_neq(niyama_pcre_compile(t_nested(250, "(?(1)")), 0, "250 nested conditionals compile");
+    assert_eq(t_err(t_nested(251, "(?(1)")), PCRE_E_TOO_LARGE, "251 are refused");
+    assert_eq(t_err(t_nested(30000, "(?(1)")), PCRE_E_TOO_LARGE, "30,000 refused, not a crash");
+    assert_eq(t_err(t_nested(251, "(?(1)|")), PCRE_E_TOO_LARGE, "251 in the no branch refused");
+    assert_neq(niyama_pcre_compile(t_units(1, "(a)", t_units(300, "(?(1)a|b)", ""))), 0, "300 side by side compile");
     # A backreference compare is charged per 32 bytes: `(a*)\1b` over 60,000
     # 'a' used to spend seconds inside the step limit. A regression is a hang.
     var bs = alloc(60001);
