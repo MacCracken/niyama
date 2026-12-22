@@ -1905,10 +1905,13 @@ fn niyama_pcre_last_callout(): i64 {
 # v0.8.0 — locate a group's open/close SAVE pcs by scanning compiled
 # instructions. Used at match time by RECURSE. Group 0 (whole pattern)
 # uses the FIRST SAVE 0 (pc 0) and the LAST SAVE 1 (right before
-# MATCH) because `\K` may emit additional SAVE 0 mid-pattern. Groups
-# 1-9 each have a unique open/close pair. Returns 0 on success and
-# stores results in _pcre_grp_open_pc / _pcre_grp_close_pc, -1 on
-# missing-group.
+# MATCH) because `\K` may emit additional SAVE 0 mid-pattern. A group
+# 1-9 has one open/close pair per copy of it: `{n,m}` emits copies (since
+# v1.0.9), and the branches of a `(?|...)` share numbers. 1.2.4 — the first
+# pair is taken, the first close after the first open: the LAST close ran every
+# copy as one call, so `^(?<x>a){2}(?P>x)$` missed "aaa" and matched "aaaa".
+# Returns 0 on success and stores results in _pcre_grp_open_pc /
+# _pcre_grp_close_pc, -1 on missing-group.
 fn _pcre_find_group_pcs(instrs, instr_count, group_idx): i64 {
     var open_save_idx = group_idx * 2;
     var close_save_idx = group_idx * 2 + 1;
@@ -1924,7 +1927,8 @@ fn _pcre_find_group_pcs(instrs, instr_count, group_idx): i64 {
                 if (_pcre_grp_open_pc < 0) { _pcre_grp_open_pc = i; }
             }
             if (save_idx == close_save_idx) {
-                _pcre_grp_close_pc = i;
+                if (group_idx == 0) { _pcre_grp_close_pc = i; }
+                elif (_pcre_grp_close_pc < 0) { _pcre_grp_close_pc = i; }
             }
         }
         i = i + 1;
