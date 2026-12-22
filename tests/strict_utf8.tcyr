@@ -61,6 +61,7 @@ fn _su_stray(n): i64 {
     return p;
 }
 
+# Run every test group; the exit code is the failure count.
 fn main(): i64 {
     alloc_init();
 
