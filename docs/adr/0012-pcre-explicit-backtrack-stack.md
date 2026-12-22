@@ -70,7 +70,8 @@ MARK:
   MARK are dropped (nothing backtracks into it) and its UNDOs are compacted
   down over it, so a later backtrack past the construct still restores the
   captures it set; a positive lookaround then resets slot 0 (the 1.0.9 C8 rule
-  for `\K`);
+  for `\K`) and, since 1.2.4, the loop slots its body wrote, for the position
+  goes back to its entry and a slot left behind could equal it;
 - a recursion, and a negative lookaround whose body matched, **unwind**: every
   UNDO above the MARK is applied, which restores exactly the slots the body
   changed — what the 1.0.9 snapshot restore did.

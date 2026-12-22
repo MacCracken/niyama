@@ -68,7 +68,7 @@ niyama ships with cyrius stdlib. To use it:
 ```toml
 # cyrius.cyml
 [deps]
-stdlib = ["string", "fmt", "alloc", "io", "vec", "str", "syscalls", "assert", "unicode"]
+stdlib = ["string", "fmt", "alloc", "io", "vec", "str", "syscalls", "assert", "unicode", "mmap"]
 ```
 
 ```cyrius

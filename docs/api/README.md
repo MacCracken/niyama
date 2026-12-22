@@ -142,6 +142,11 @@ default step limit it stays under ~24 MB. The 1.0.x depth limit of 256 is
 gone (ADR 0012). Since 1.2.1: groups nest at most 250 deep (PCRE2's
 default), deeper is `PCRE_E_TOO_LARGE`; counts no longer wrap; and a
 backreference compare costs one step plus one per 32 bytes compared.
+Since 1.2.4 a conditional `(?(N)…)` counts as a group there.
+
+**Subroutines** (since 1.2.4): `(?P>NAME)` runs the named group's body once,
+however the group itself is quantified. `(?<NAME>…){0}` defines a body to call
+and matches nothing where it stands; it counts toward `PCRE_MAX_INSTRS`.
 
 ## niyama_fuzzy — Levenshtein edit-distance
 

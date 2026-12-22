@@ -7,7 +7,7 @@
 > consumers) in [`state.md`](state.md). **When an item ships, delete it
 > here**; its CHANGELOG entry is the record.
 >
-> Last swept: 2026-12-05, at v1.2.1.
+> Last swept: 2026-12-22, at v1.2.4.
 
 ## Where niyama is
 
@@ -50,13 +50,16 @@ each kind of change can land:
   is 200 ms against 10 ms. A lazily built DFA for capture-free patterns is
   the known next step (ADR 0014 § Alternatives); measure with
   `docs/benchmarks.md` § v1.2.1's fixture table.
-- **Let CI's lint step gate.** Since 1.2.1 `cyrius lint` reports 0 warnings
-  and `cyrius doc --check` 0 undocumented functions over `src/`, `tests/`
-  and `fuzz/`, so `cyrius audit` exits 0 and can gate. CI's lint step is
-  still advisory (`continue-on-error`, `src/` only, and CLAUDE.md § CI
-  says so). `cyrius lint` exits 0 even with warnings, so a gate must read
-  its `N warnings` line, or run `cyrius audit`, which also runs the tests
-  and benches. Changing the rule is a CLAUDE.md edit as well as a CI edit.
+- **Let CI's lint step gate.** `cyrius lint` reports 0 warnings and
+  `cyrius doc --check` 0 undocumented functions over `src/`, `tests/` and
+  `fuzz/`, so `cyrius audit` exits 0 and can gate. CI's lint step is still
+  advisory (`continue-on-error`, `src/` only, and CLAUDE.md § CI says so),
+  and nothing noticed that 1.2.2 and 1.2.3 made `cyrius audit` exit 1 (two
+  over-long lines and two undocumented functions in `tests/`, cleared in
+  1.2.4). Plain `cyrius lint` exits 0 even with warnings; `cyrius lint
+  --strict` exits 2 on one and `--exit-with-count` exits with their number
+  (6.8.0), so either is the gate. Changing the rule is a CLAUDE.md edit as
+  well as a CI edit.
 - **Flag loops → `loop` / `break`.** The engines' scanners and matchers
   use a flag + `continue` (CLAUDE.md § Cyrius Conventions) from an era
   when `break` past a `var` was unreliable; it is not on 6.7.5. Adopting
@@ -99,10 +102,11 @@ amends ADR 0010 where needed.
    - pcre:
      - `(?(N)…)` on an open group;
      - `(?i)` backreferences;
-     - backreferences to a group still open, which move the position
-       backwards and can publish start > end. PCRE2 keeps the previous
-       iteration's capture until the group closes; this needs its own design
-       note (found by the 1.1.0 differential; 1.0.13 answers the same).
+     - backreferences to a group still open: a path where the group's last
+       end is before its new start fails (since 1.2.4). PCRE2 keeps the
+       previous iteration's capture until the group closes, so
+       `(?:(a|b\1)x)+` over `axbax` is (0,5) there and (0,2) here; this needs
+       its own design note.
    - bre: `[[.a.]]` / `[[=a=]]`; a quantifier after `\{0\}`.
 4. **Strictness.**
    - Refuse invalid class ranges (`[z-a]`, `[a-\d]`).
@@ -117,6 +121,13 @@ decoder in 1.2.3.) With it: in re2 and vim a backslash before a non-ASCII
 character never matches (`\é` against `é`), since the escape emits its first byte
 alone and the matcher steps whole characters; from 1.2.3 that holds for an
 escaped cut sequence too.
+
+**Candidate, not yet placed:** two from the 1.2.4 review
+([audit](../audit/2026-12-22-audit.md) § Recorded).
+- re2 reads a non-ASCII bracket member as its bytes, as vim does (item 3 above
+  lists vim's): `^[é]$` matches `ã`, and `^[^é]$` refuses it.
+- pcre accepts a condition on a group that does not exist: `(?(3)a|b)`
+  compiles and takes `b`. PCRE2 refuses the pattern.
 
 ## Post-fold extension candidates
 

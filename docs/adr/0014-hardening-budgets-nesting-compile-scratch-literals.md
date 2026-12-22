@@ -48,7 +48,8 @@ to a 1.3.0 minor, by the user's decision (audit § Deferred to 1.3.0).
 Go's limit) and pcre 250 (PCRE2's default). Deeper is `*_E_TOO_LARGE`, an
 existing code. At about 450 and 590 bytes of stack per level, both fit well
 inside a cyrius thread's 2 MiB stack. bre and vim nest only capturing groups,
-at most 9.
+at most 9. (1.2.4: pcre's conditionals `(?(N)…)` are parsed on a path of their
+own and were not counted; they are now.)
 
 **3. A compile builds in scratch and publishes a right-sized copy.**
 - Each engine compiles into one process-lifetime scratch NFA. On success the
