@@ -1,8 +1,8 @@
 # tests/strict_utf8.tcyr — 1.2.3: text that is not UTF-8, in every engine that reads code points.
 #
 # re2, pcre, vim and fuzzy read a code point with the stdlib's _uc_decode_utf8, and from cyrius 6.7.23 that decoder is
-# strict: an overlong form, a surrogate and a value past U+10FFFF are no characters, each of their bytes is one U+FFFD and
-# one step, and a character cut short is one U+FFFD and one step for all the bytes it has. Until then an overlong
+# strict: an overlong form, a surrogate and a value past U+10FFFF are no characters, each of their bytes is one U+FFFD
+# and one step, and a character cut short is one U+FFFD and one step for all the bytes it has. Until then an overlong
 # `C1 81` was the letter A to `\p{L}` (a filter that let it through had let an `A` through under another spelling),
 # and a cut character was one step a byte. bre reads bytes, and answers as it always did.
 include "lib/alloc.cyr"
