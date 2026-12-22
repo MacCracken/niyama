@@ -1457,6 +1457,10 @@ fn _pcre_body_nullable(lo, hi): i64 {
 # id, plus `flags`, if the body [lo, hi) can match empty.
 fn _pcre_mark_loop(lo, hi, a, b, flags): i64 {
     if (_pcre_body_nullable(lo, hi) == 0) { return 0; }
+    # 1.2.4 — _pcre_m_saves holds PCRE_MAX_INSTRS loop slots. Every id names a
+    # loop instruction the program keeps (_pcre_apply_brace_q gives a dropped
+    # atom's back), so this is the bound of that array, not a limit a pattern meets.
+    if (_pcre_loop_n >= PCRE_MAX_INSTRS) { _pcre_err = PCRE_E_TOO_LARGE; return 0; }
     var tag = ((_pcre_loop_n + 1) << 8) | flags;
     _pcre_loop_n = _pcre_loop_n + 1;
     store64(_pcre_instr_base + a * 16, load64(_pcre_instr_base + a * 16) | tag);
@@ -1586,7 +1590,8 @@ fn _pcre_apply_star_inline(body_start, lazy): i64 {
     return 0;
 }
 
-fn _pcre_apply_brace_q(atom_start): i64 {
+# `loop_start` is _pcre_loop_n as it was before the atom at `atom_start`.
+fn _pcre_apply_brace_q(atom_start, loop_start): i64 {
     if (_pcre_instr_n == atom_start) { _pcre_err = PCRE_E_SYNTAX; return 0; }
     # v1.0.9 — snapshot the compiled atom; repetitions are relocated copies.
     var tmpl_n = _pcre_tmpl_save(atom_start, _pcre_instr_n);
@@ -1634,6 +1639,11 @@ fn _pcre_apply_brace_q(atom_start): i64 {
             if (_pcre_err != PCRE_E_OK) { return 0; }
             _pcre_apply_star_inline(ts, lazy);
         } else {
+            # 1.2.4 — `{0}` drops the atom, and its loop ids with it. They used to
+            # stay counted, so `(?:\b+){0}` repeated grew the loop count with the
+            # pattern's length, past the MAX_INSTRS loop slots _pcre_m_saves has:
+            # every run then wrote -1, and subject positions, beyond that block.
+            if (n_max == 0) { _pcre_loop_n = loop_start; }
             var sn = 0;
             var k = 0;
             while (k < n_max) {
@@ -1697,6 +1707,7 @@ fn _pcre_apply_brace_q(atom_start): i64 {
 
 fn _pcre_parse_atom(): i64 {
     var atom_start = _pcre_instr_n;
+    var loop_start = _pcre_loop_n;
     _pcre_parse_primary();
     if (_pcre_err != PCRE_E_OK) { return 0; }
     if (_pcre_pos >= _pcre_pat_len) { return 0; }
@@ -1705,7 +1716,7 @@ fn _pcre_parse_atom(): i64 {
         _pcre_apply_simple_q(atom_start, c);
     }
     elif (c == 123) {
-        _pcre_apply_brace_q(atom_start);
+        _pcre_apply_brace_q(atom_start, loop_start);
     }
     return 0;
 }

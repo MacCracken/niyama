@@ -52,6 +52,21 @@ fn t_rep(n, c, tail) {
     return b;
 }
 
+# `n` copies of the string `unit`, then the string `tail`.
+fn t_units(n, unit, tail) {
+    var ul = strlen(unit);
+    var tl = strlen(tail);
+    var b = alloc(n * ul + tl + 1);
+    var i = 0;
+    while (i < n) {
+        memcpy(b + i * ul, unit, ul);
+        i = i + 1;
+    }
+    memcpy(b + n * ul, tail, tl);
+    store8(b + n * ul + tl, 0);
+    return b;
+}
+
 # Run every test group; the exit code is the failure count.
 fn main() {
     alloc_init();
@@ -719,6 +734,19 @@ fn main() {
     var hi = 0;
     while (hi < 100) { niyama_pcre_compile("([a-z]{2})foo"); hi = hi + 1; }
     assert(alloc_used() - hu < 100 * 2048, "100 compiles keep < 2 KB each");
+    # 1.2.4 — the matcher has one slot per loop id, PCRE_MAX_INSTRS of them. An
+    # atom `{0}` drops kept its ids, so the count grew with the pattern: 5,000 of
+    # them cleared 5,020 slots of the 4,116 on every run, and 20,000 ran off the
+    # mapping (SIGSEGV).
+    var li = niyama_pcre_compile(t_units(5000, "(?:\\b+){0}", "a"));
+    assert_neq(li, 0, "5,000 dropped loops compile");
+    assert(load64(li + _PCRE_OFF_LOOP_COUNT) <= PCRE_MAX_INSTRS, "... within the loop slots");
+    assert_eq(niyama_pcre_search(li, "xxa"), 2, "... and search");
+    li = niyama_pcre_compile(t_units(20000, "(?:\\b+){0}", "a"));
+    assert_eq(niyama_pcre_search(li, "xxa"), 2, "20,000 dropped loops: no write past the slots");
+    li = niyama_pcre_compile(t_units(20000, "(?:\\b+){0}", "(?:a?)*b"));
+    assert_eq(load64(li + _PCRE_OFF_LOOP_COUNT), 1, "the loop after them is the first");
+    assert_eq(niyama_pcre_search(li, "xaaab"), 1, "... and still ends on an empty iteration");
 
     return assert_summary();
 }
