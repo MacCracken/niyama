@@ -109,6 +109,87 @@ fn fill_a(buf, n) {
     return 0;
 }
 
+# Append NUL-terminated `t` at `buf + n`; the new length.
+fn put(buf, n, t) {
+    var tl = strlen(t);
+    memcpy(buf + n, t, tl + 1);
+    return n + tl;
+}
+
+# A pseudo-random index below `n`. The low bits are skipped: they repeat sooner.
+fn pick(n) {
+    var r = rng() >> 7;
+    return r - (r / n) * n;
+}
+
+# Append a random quantifier, or none.
+fn put_q(buf, n) {
+    var q = pick(12);
+    if (q == 0) { return put(buf, n, "*"); }
+    if (q == 1) { return put(buf, n, "+"); }
+    if (q == 2) { return put(buf, n, "?"); }
+    if (q == 3) { return put(buf, n, "{0}"); }
+    if (q == 4) { return put(buf, n, "{2}"); }
+    if (q == 5) { return put(buf, n, "{1,3}"); }
+    if (q == 6) { return put(buf, n, "{0,}"); }
+    if (q == 7) { return put(buf, n, "+?"); }
+    if (q == 8) { return put(buf, n, "*+"); }
+    return n;
+}
+
+# Append a random well-formed piece, nesting `d` deep at most. `\1` and
+# `(?P>x)` name the group gen_nested opens first, inside it as well.
+fn put_piece(buf, n, d) {
+    var k = pick(16);
+    if (d == 0) { k = pick(8); }
+    if (k < 2) { return put_q(buf, put(buf, n, "a")); }
+    if (k < 4) { return put_q(buf, put(buf, n, "b")); }
+    if (k == 4) { return put(buf, n, "\\b"); }
+    if (k == 5) { return put_q(buf, put(buf, n, ".")); }
+    if (k == 6) { return put_q(buf, put(buf, n, "\\1")); }
+    if (k == 7) { return put_q(buf, put(buf, n, "(?P>x)")); }
+    if (k < 11) { n = put(buf, n, "(?:"); }
+    elif (k == 11) { n = put(buf, n, "(?="); }
+    elif (k == 12) { n = put(buf, n, "(?!"); }
+    elif (k == 13) { n = put(buf, n, "(?>"); }
+    elif (k == 14) { n = put(buf, n, "(?(1)"); }
+    else { n = put(buf, n, "(?:\\K|"); }
+    n = put_piece(buf, n, d - 1);
+    n = put_piece(buf, n, d - 1);
+    if (pick(3) == 0) { n = put_piece(buf, put(buf, n, "|"), d - 1); }
+    return put_q(buf, put(buf, n, ")"));
+}
+
+# A random pattern: a named group, counted or not, then two pieces.
+fn gen_nested(buf) {
+    var n = put_piece(buf, put(buf, 0, "(?:(?<x>a|"), 2);
+    n = put_q(buf, put(buf, n, ")"));
+    n = put_piece(buf, n, 1);
+    n = put_q(buf, put(buf, n, ")"));
+    return put_piece(buf, n, 2);
+}
+
+# What every search must leave: 0 when group spans are ordered and inside the
+# `len`-byte subject, the step count within the budget plus one charge, and a
+# reported start found again; else a code naming the first that is not.
+fn check_run(nfa, s, len, limit) {
+    if (load64(nfa + _PCRE_OFF_LOOP_COUNT) > PCRE_MAX_INSTRS) { return 1; }
+    var r = niyama_pcre_search(nfa, s);
+    if (niyama_pcre_last_step_count() > limit + 1 + (len >> 5)) { return 2; }
+    if (niyama_pcre_last_step_count() < 0) { return 2; }
+    if (r < 0) { return 0; }
+    var g = 0;
+    while (g < 10) {
+        var gs = niyama_pcre_group_start(nfa, g);
+        var ge = niyama_pcre_group_end(nfa, g);
+        if (gs > ge) { return 3; }
+        if (ge > len) { return 3; }
+        g = g + 1;
+    }
+    if (niyama_pcre_search_at(nfa, s, len, r) != r) { return 4; }
+    return 0;
+}
+
 # Run the sweeps and differentials; the exit code is the failure count.
 fn main() {
     alloc_init();
@@ -311,6 +392,29 @@ fn main() {
     assert_eq(niyama_pcre_match(niyama_pcre_compile("(?:(?<=a)|^)(?:a)*$"), long_in), 1, "lookbehind then 1000 a");
     assert_eq(niyama_pcre_search(niyama_pcre_compile("a*b"), long_in), 0 - 1, "a*b over 1000 a: no b");
     assert_eq(niyama_pcre_last_error(), PCRE_E_OK, "a*b: a real no-match, not a give-up");
+
+    # === Well-formed nests (1.2.4) =====================================
+    # Random bytes rarely form a counted group that is called, a dropped loop or
+    # a backreference inside its own group; these patterns are made of them.
+    niyama_pcre_set_step_limit(20000);
+    var nest = alloc(4096);
+    var nest_in = alloc(64);
+    var nest_ok = 0;
+    var nest_bad = 0;
+    var nest_iter = 0;
+    while (nest_iter < 3000) {
+        gen_nested(nest);
+        var nest_len = pick(33);
+        gen_input_abc(nest_in, nest_len);
+        var nnfa = niyama_pcre_compile(nest);
+        if (nnfa != 0) {
+            nest_ok = nest_ok + 1;
+            if (check_run(nnfa, nest_in, nest_len, 20000) != 0) { nest_bad = nest_bad + 1; }
+        }
+        nest_iter = nest_iter + 1;
+    }
+    assert(nest_ok > 2000, "most of 3,000 nested patterns compile");
+    assert_eq(nest_bad, 0, "spans, step counts and starts all hold");
 
     niyama_pcre_set_step_limit(1000000);
 
