@@ -402,6 +402,11 @@ fn main() {
 
     # And a friendly pattern still matches under the high limit.
     assert_eq(niyama_pcre_match(nfa_dos, "ab"), 1, "friendly match works");
+    # 1.2.4 — the budget is the call's: a search that spends it ends there. It
+    # used to go on to every later start (1,200,001 steps here).
+    var sl = niyama_pcre_compile("(?:a|a)*c");
+    assert_eq(niyama_pcre_search(sl, t_rep(200000, 97, 0)), 0 - 1, "(?:a|a)*c over 200,000 a gives up");
+    assert_eq(niyama_pcre_last_step_count(), 1000001, "... at the limit, visiting no later start");
 
     # === Lookbehind (v0.8.0, fixed-width) ============================
     test_group("pcre-lookbehind");
@@ -774,6 +779,21 @@ fn main() {
     var hi = 0;
     while (hi < 100) { niyama_pcre_compile("([a-z]{2})foo"); hi = hi + 1; }
     assert(alloc_used() - hu < 100 * 2048, "100 compiles keep < 2 KB each");
+    # 1.2.4 — the loop slots are cleared once per call. They were at every start
+    # offset, which the step budget does not see: 4,000 loops made each of these
+    # searches take over a second. A regression is a hang.
+    var lp = t_units(250, "(?:", t_units(1, "\\b", t_units(250, ")+", "")));
+    var lc = niyama_pcre_compile(t_units(1, "b", t_units(16, lp, "")));
+    assert_eq(load64(lc + _PCRE_OFF_LOOP_COUNT), 4000, "a program of 4,000 loops");
+    var la = t_rep(400000, 97, 0);
+    var lk = 0;
+    var lh = 0;
+    while (lk < 40) {
+        if (niyama_pcre_search(lc, la) >= 0) { lh = lh + 1; }
+        lk = lk + 1;
+    }
+    assert_eq(lh, 0, "40 searches of 400,000 starts miss");
+    assert_eq(niyama_pcre_search(lc, "aab"), 2, "... and it still matches");
     # 1.2.4 — the matcher has one slot per loop id, PCRE_MAX_INSTRS of them. An
     # atom `{0}` drops kept its ids, so the count grew with the pattern: 5,000 of
     # them cleared 5,020 slots of the 4,116 on every run, and 20,000 ran off the

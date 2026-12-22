@@ -2536,8 +2536,18 @@ fn _pcre_match_run(instrs, instr_count, class_base, input, input_len, start_pos,
 # _pcre_run_at used to reset the counter itself, so niyama_pcre_search's
 # offset loop handed every position a fresh 1M-step budget and the documented
 # catastrophic-backtracking ceiling was really (len+1) x _pcre_step_limit.
-fn _pcre_begin_match(): i64 {
+fn _pcre_begin_match(nfa): i64 {
     _pcre_step_count = 0;
+    # 1.2.4 — this program's loop slots start unset, once per call. A run that
+    # fails has undone every write it made to them (each is trailed), and one that
+    # matches or gives up ends the operation. _pcre_run_at cleared them at every
+    # start offset, up to PCRE_MAX_INSTRS stores that no step counted.
+    var ls = PCRE_MAX_SAVES;
+    var ls_end = PCRE_MAX_SAVES + load64(nfa + _PCRE_OFF_LOOP_COUNT);
+    while (ls < ls_end) {
+        store64(_pcre_m_saves + ls * 8, 0 - 1);
+        ls = ls + 1;
+    }
     # 1.2.1 — no recursion is open. A run that ends normally pops every MARK and
     # leaves these -1 again; one that gives up mid-way ends the operation.
     if (_pcre_rtop_dirty == 1) {
@@ -2570,10 +2580,9 @@ fn _pcre_run_at(nfa, input, input_len, from): i64 {
     var instr_count = load64(nfa + PCRE_OFF_INSTR_COUNT);
     var class_base = nfa + load64(nfa + PCRE_OFF_CLASSES_OFF);
     var saves = _pcre_m_saves;
-    # The capture slots and this program's loop slots all start unset.
-    var nslots = PCRE_MAX_SAVES + load64(nfa + _PCRE_OFF_LOOP_COUNT);
+    # The capture slots start unset; the loop slots already are (_pcre_begin_match).
     var k = 0;
-    while (k < nslots) {
+    while (k < PCRE_MAX_SAVES) {
         store64(saves + k * 8, 0 - 1);
         k = k + 1;
     }
@@ -2598,7 +2607,7 @@ fn _pcre_run_at(nfa, input, input_len, from): i64 {
 # reach the end), else 0. Groups are readable with niyama_pcre_group_*.
 fn niyama_pcre_match(nfa, s): i64 {
     if (nfa == 0) { return 0; }
-    _pcre_begin_match();
+    _pcre_begin_match(nfa);
     var len = strlen(s);
     var r = _pcre_run_at(nfa, s, len, 0);
     _pcre_end_match();
@@ -2622,7 +2631,7 @@ fn niyama_pcre_search_at(nfa, s, len, from): i64 {
     # value walked the matcher backwards off the front of the subject buffer.
     if (from < 0) { return 0 - 1; }
     if (len < 0) { return 0 - 1; }
-    _pcre_begin_match();
+    _pcre_begin_match(nfa);
     var i = from;
     while (i <= len) {
         var r = _pcre_run_at(nfa, s, len, i);
@@ -2635,6 +2644,13 @@ fn niyama_pcre_search_at(nfa, s, len, from): i64 {
         # leftmost match — `.*z` over 300 'a' then 'z' answered 46, not 0. Stop, and
         # leave the error for niyama_pcre_last_error() (CHANGELOG 1.1.0).
         if (_pcre_err != PCRE_E_OK) {
+            _pcre_end_match();
+            return 0 - 1;
+        }
+        # 1.2.4 — the budget is the call's, so once it is spent every later start
+        # gives up on its first step. The answer is -1 already; the loop used to
+        # visit every remaining offset to say so.
+        if (_pcre_step_count > _pcre_step_limit) {
             _pcre_end_match();
             return 0 - 1;
         }
