@@ -61,6 +61,14 @@ fn main() {
     ALLOC_MAX = 64;
     assert_eq(niyama_fuzzy_compile("a"), 0, "refused lazy init: no handle");
     assert_eq(niyama_fuzzy_last_error(), FUZZY_E_PATTERN_TOO_LONG, "... and says so");
+    # 1.2.4 — a refused init keeps the blocks it got: the next one took each of
+    # them again, and the first were lost.
+    ALLOC_MAX = 32000;
+    niyama_fuzzy_compile("a");
+    var held = _fuzzy_cp_slot + _fuzzy_nfd_out + _fuzzy_nfd_step + _fuzzy_fold_buf + _fuzzy_end_slot;
+    assert_eq(niyama_fuzzy_compile("a"), 0, "refused again");
+    assert_eq(_fuzzy_cp_slot + _fuzzy_nfd_out + _fuzzy_nfd_step + _fuzzy_fold_buf + _fuzzy_end_slot, held,
+      "... on the same blocks");
     ALLOC_MAX = cap_saved;
     assert_neq(niyama_fuzzy_compile("a"), 0, "the next compile retries the init");
     ALLOC_MAX = 256;

@@ -309,22 +309,23 @@ var _pcre_bt_cap = 0;
 
 fn _pcre_lazy_init(): i64 {
     _nfa_init();
-    if (_pcre_init == 1) { if (_pcre_resets != _ny_heap_resets()) { _pcre_init = 0; } }
+    var stale = 0;
+    if (_pcre_resets != _ny_heap_resets()) { stale = 1; _pcre_init = 0; _pcre_resets = _ny_heap_resets(); }
     if (_pcre_init == 1) { return 0; }
-    _pcre_q_splits  = _ny_keep(PCRE_MAX_QSPLITS * 8);
-    _pcre_m_cp_slot = _ny_keep(8);
-    _pcre_tmpl      = _ny_keep(PCRE_MAX_INSTRS * 16);
-    _pcre_m_saves   = _ny_keep((PCRE_MAX_SAVES + PCRE_MAX_INSTRS) * 8);
-    _pcre_bt        = _ny_keep(_PCRE_BT_INIT * 8);
-    _pcre_reach     = _ny_keep(PCRE_MAX_INSTRS + 8);
-    _pcre_rtop      = _ny_keep(16 * 8);
+    _pcre_q_splits  = _ny_hold(_pcre_q_splits, PCRE_MAX_QSPLITS * 8, stale);
+    _pcre_m_cp_slot = _ny_hold(_pcre_m_cp_slot, 8, stale);
+    _pcre_tmpl      = _ny_hold(_pcre_tmpl, PCRE_MAX_INSTRS * 16, stale);
+    _pcre_m_saves   = _ny_hold(_pcre_m_saves, (PCRE_MAX_SAVES + PCRE_MAX_INSTRS) * 8, stale);
+    _pcre_bt        = _ny_hold(_pcre_bt, _PCRE_BT_INIT * 8, stale);
+    _pcre_reach     = _ny_hold(_pcre_reach, PCRE_MAX_INSTRS + 8, stale);
+    _pcre_rtop      = _ny_hold(_pcre_rtop, 16 * 8, stale);
     # v1.0.9 — alloc() returns 0 on exhaustion (lib/alloc.cyr). Every pointer
     # above is dereferenced unconditionally by the compiler and matcher, so an
     # unchecked 0 turned heap exhaustion into a write to the NULL page. Bail
     # WITHOUT setting the init flag, so a later call retries rather than
     # running on half-initialised state.
-    _pcre_cnfa = _ny_keep(PCRE_NFA_HEADER_SIZE + PCRE_MAX_INSTRS * 16 + PCRE_MAX_CLASSES * 32
-      + PCRE_MAX_NAMES * PCRE_NAME_SLOT_SIZE);
+    _pcre_cnfa = _ny_hold(_pcre_cnfa, PCRE_NFA_HEADER_SIZE + PCRE_MAX_INSTRS * 16 + PCRE_MAX_CLASSES * 32
+      + PCRE_MAX_NAMES * PCRE_NAME_SLOT_SIZE, stale);
     if (_pcre_cnfa == 0) { _pcre_err = PCRE_E_TOO_LARGE; return 0; }
     if (_pcre_q_splits == 0) { _pcre_err = PCRE_E_TOO_LARGE; return 0; }
     if (_pcre_m_cp_slot == 0) { _pcre_err = PCRE_E_TOO_LARGE; return 0; }
@@ -340,7 +341,6 @@ fn _pcre_lazy_init(): i64 {
     # recursion read an open one at index 0 and failed as a loop.
     _pcre_rtop_dirty = 1;
     _pcre_init = 1;
-    _pcre_resets = _ny_heap_resets();
     return 0;
 }
 

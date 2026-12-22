@@ -6,6 +6,9 @@
 # measured 696 planted bytes changed through bre). Per engine: search, alloc_reset(), plant PLANT bytes of 0x55
 # where the heap restarts, compile again, search: the offsets are right and no planted word changed. Natively the
 # scratch is a private mapping; on cx it is the global heap, taken again after the reset (src/keep.cyr).
+#
+# 1.2.4 — each engine's first use is an init refused a block, then a reset. The init keeps the blocks it got for the
+# next one, but not past a reset that took them back.
 include "lib/alloc.cyr"
 include "lib/string.cyr"
 include "lib/assert.cyr"
@@ -46,18 +49,43 @@ fn _sr_changed(p): i64 {
     return hit;
 }
 
+var CAP = 0;
+
+# Cap one allocation below the engines' larger blocks: the next compile's lazy init is refused.
+fn _sr_cap(): i64 {
+    CAP = ALLOC_MAX;
+    ALLOC_MAX = 32000;
+    return 0;
+}
+
+# Uncap, reset the heap and plant.
+fn _sr_restart(): i64 {
+    ALLOC_MAX = CAP;
+    alloc_reset();
+    return _sr_plant();
+}
+
 fn main(): i64 {
     alloc_init();
+    var p = 0;
     test_group("bre");
-    assert_eq(niyama_bre_search(niyama_bre_compile("a\\+b"), "xxaaab"), 2, "bre before the reset");
+    _sr_cap();
+    assert_eq(niyama_bre_compile("a"), 0, "bre: a refused init");
+    p = _sr_restart();
+    assert_eq(niyama_bre_search(niyama_bre_compile("a\\+b"), "xxaaab"), 2, "bre after it and a reset");
+    assert_eq(_sr_changed(p), 0, "bre wrote no planted word");
     alloc_reset();
-    var p = _sr_plant();
+    p = _sr_plant();
     assert_eq(niyama_bre_search(niyama_bre_compile("a\\+b"), "zzzaab"), 3, "bre after the reset and a plant");
     assert_eq(_sr_changed(p), 0, "bre wrote no planted word");
 
     test_group("re2");
     alloc_reset();
-    assert_eq(niyama_re2_search(niyama_re2_compile("a+b"), "xxaaab"), 2, "re2 before the reset");
+    _sr_cap();
+    assert_eq(niyama_re2_compile("a"), 0, "re2: a refused init");
+    p = _sr_restart();
+    assert_eq(niyama_re2_search(niyama_re2_compile("a+b"), "xxaaab"), 2, "re2 after it and a reset");
+    assert_eq(_sr_changed(p), 0, "re2 wrote no planted word");
     alloc_reset();
     p = _sr_plant();
     assert_eq(niyama_re2_search(niyama_re2_compile("a+b"), "zzzaab"), 3, "re2 after the reset and a plant");
@@ -65,21 +93,29 @@ fn main(): i64 {
 
     test_group("pcre");
     alloc_reset();
-    assert_eq(niyama_pcre_search(niyama_pcre_compile("a+b"), "xxaaab"), 2, "pcre before the reset");
+    _sr_cap();
+    assert_eq(niyama_pcre_compile("a"), 0, "pcre: a refused init");
+    p = _sr_restart();
+    assert_eq(niyama_pcre_search(niyama_pcre_compile("a+b"), "xxaaab"), 2, "pcre after it and a reset");
+    assert_eq(_sr_changed(p), 0, "pcre wrote no planted word");
     alloc_reset();
     p = _sr_plant();
     assert_eq(niyama_pcre_search(niyama_pcre_compile("a+b"), "zzzaab"), 3, "pcre after the reset and a plant");
     assert_eq(_sr_changed(p), 0, "pcre wrote no planted word");
     # 1.2.4 — a recursion at offset 0 after a reset: the recursion registers came back zeroed where -1 means none
     # is open, and the call failed as a loop (cx, agnos: natively they are a mapping no reset touches).
-    assert_eq(niyama_pcre_match(niyama_pcre_compile("(?:q(?<n>x)|(?P>n))"), "x"), 1, "a recursion at offset 0 after the reset");
+    assert_eq(niyama_pcre_match(niyama_pcre_compile("(?:q(?<n>x)|(?P>n))"), "x"), 1, "a recursion after the reset");
     niyama_pcre_match(niyama_pcre_compile("abc"), "abc");
     alloc_reset();
     assert_eq(niyama_pcre_match(niyama_pcre_compile("(?:q(?<n>x)|(?P>n))"), "x"), 1, "... and after one more");
 
     test_group("vim");
     alloc_reset();
-    assert_eq(niyama_vim_search(niyama_vim_compile("a\\+b"), "xxaaab"), 2, "vim before the reset");
+    _sr_cap();
+    assert_eq(niyama_vim_compile("a"), 0, "vim: a refused init");
+    p = _sr_restart();
+    assert_eq(niyama_vim_search(niyama_vim_compile("a\\+b"), "xxaaab"), 2, "vim after it and a reset");
+    assert_eq(_sr_changed(p), 0, "vim wrote no planted word");
     alloc_reset();
     p = _sr_plant();
     assert_eq(niyama_vim_search(niyama_vim_compile("a\\+b"), "zzzaab"), 3, "vim after the reset and a plant");
@@ -87,7 +123,11 @@ fn main(): i64 {
 
     test_group("fuzzy");
     alloc_reset();
+    _sr_cap();
+    assert_eq(niyama_fuzzy_compile("a"), 0, "fuzzy: a refused init");
+    p = _sr_restart();
     var f0 = niyama_fuzzy_search(niyama_fuzzy_compile("hello"), "say helo there");
+    assert_eq(_sr_changed(p), 0, "fuzzy wrote no planted word");
     alloc_reset();
     p = _sr_plant();
     var f1 = niyama_fuzzy_search(niyama_fuzzy_compile("hello"), "say helo there");

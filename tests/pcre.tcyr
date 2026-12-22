@@ -84,6 +84,14 @@ fn main() {
     ALLOC_MAX = 64;
     assert_eq(niyama_pcre_compile("a"), 0, "refused lazy init: no handle");
     assert_eq(niyama_pcre_last_error(), PCRE_E_TOO_LARGE, "... and says so");
+    # 1.2.4 — a refused init keeps the blocks it got: the next one took each of
+    # them again, and the first were lost.
+    ALLOC_MAX = 60000;
+    niyama_pcre_compile("a");
+    var held = _pcre_q_splits + _pcre_m_cp_slot + _pcre_m_saves + _pcre_bt + _pcre_reach + _pcre_rtop;
+    assert_eq(niyama_pcre_compile("a"), 0, "refused again");
+    assert_eq(_pcre_q_splits + _pcre_m_cp_slot + _pcre_m_saves + _pcre_bt + _pcre_reach + _pcre_rtop, held,
+      "... on the same blocks");
     ALLOC_MAX = cap_saved;
     assert_neq(niyama_pcre_compile("a"), 0, "the next compile retries the init");
     ALLOC_MAX = 128;

@@ -60,6 +60,14 @@ fn main() {
     ALLOC_MAX = 64;
     assert_eq(niyama_re2_compile("a"), 0, "refused lazy init: no handle");
     assert_eq(niyama_re2_last_error(), RE2_E_TOO_LARGE, "... and says so");
+    # 1.2.4 — a refused init keeps the blocks it got: the next one took each of
+    # them again, and the first were lost.
+    ALLOC_MAX = 60000;
+    niyama_re2_compile("a");
+    var held = _re2_m_lastgen + _re2_q_splits + _re2_m_saves + _re2_m_msaves + _re2_m_cp_slot + _re2_m_seed;
+    assert_eq(niyama_re2_compile("a"), 0, "refused again");
+    assert_eq(_re2_m_lastgen + _re2_q_splits + _re2_m_saves + _re2_m_msaves + _re2_m_cp_slot + _re2_m_seed, held,
+      "... on the same blocks");
     ALLOC_MAX = cap_saved;
     assert_neq(niyama_re2_compile("a"), 0, "the next compile retries the init");
     ALLOC_MAX = 128;

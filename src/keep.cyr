@@ -25,6 +25,14 @@ fn _ny_keep(n): i64 {
     #endif
 }
 
+# 1.2.4 — a lazy init's block: the one already held, or a new one when there is none (`p` is 0) or a reset took it
+# back (`stale` is 1). An init that was refused one block is run again by the next compile, and took every block anew:
+# with the allocator capped, each refused compile lost up to 120 KB of mappings (bre).
+fn _ny_hold(p, n, stale): i64 {
+    if (stale == 0) { if (p != 0) { return p; } }
+    return _ny_keep(n);
+}
+
 # Give back a block `_ny_keep(n)` answered (an outgrown backtrack stack). Heap on cx and agnos, which the bump
 # allocator never frees one block of.
 fn _ny_drop(p, n): i64 {
