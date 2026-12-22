@@ -170,6 +170,19 @@ fn main() {
     assert_eq(niyama_pcre_match(nfa_npart, "aa"), 1, "(a)?\\1 with both");
 
     # === Lookahead ===================================================
+    # 1.2.4 — a backreference from inside its own open group fails that path when
+    # the group's last end is before its new start. 1.2.1 charged the negative
+    # length as 2^59 steps, so the first such path abandoned the whole search.
+    var bo = niyama_pcre_compile("(?:(a|b\\1)x)+");
+    assert_eq(niyama_pcre_search(bo, "axbax"), 0, "(?:(a|b\\1)x)+: the match before it stands");
+    assert_eq(niyama_pcre_group_end(bo, 0), 2, "... its end");
+    assert_lt(niyama_pcre_last_step_count(), 1000, "... in a few steps");
+    var bk = niyama_pcre_compile("(?:(a|b\\K\\1)(?:xy)?)+");
+    assert_eq(niyama_pcre_search(bk, "axyb"), 0, "(?:(a|b\\K\\1)(?:xy)?)+ on axyb");
+    assert_eq(niyama_pcre_group_start(bk, 0), 0, "... start");
+    assert_eq(niyama_pcre_group_end(bk, 0), 3, "... end, PCRE2's");
+    assert_lt(niyama_pcre_last_step_count(), 1000, "... in a few steps");
+
     test_group("pcre-lookahead");
     var nfa_la = niyama_pcre_compile("foo(?=bar)");
     assert_neq(nfa_la, 0, "lookahead compiles");

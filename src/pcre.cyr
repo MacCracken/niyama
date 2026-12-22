@@ -2330,13 +2330,18 @@ fn _pcre_match_run(instrs, instr_count, class_base, input, input_len, start_pos,
                     var glen = ge - gs;
                     if (gs < 0) { fail = 1; }
                     elif (ge < 0) { fail = 1; }
-                    elif (pos + glen > input_len) { fail = 1; }
-                    elif (pos + glen < 0) {
-                        # A group read mid-iteration can have its end from an
-                        # earlier iteration than its start, so glen < 0 is
-                        # reachable; a position before the subject is not one.
+                    elif (glen < 0) {
+                        # A group read from inside itself can have its end from an
+                        # earlier iteration than its start. That is no text to
+                        # compare: this path fails, as bre's does. 1.2.4 — 1.2.1's
+                        # charge below read the length as unsigned (`>>` is
+                        # logical), so one such path spent the whole budget and
+                        # the search answered -1; before that the position moved
+                        # backwards. PCRE2 keeps the previous iteration's capture
+                        # until the group closes (roadmap § 1.3.0).
                         fail = 1;
                     }
+                    elif (pos + glen > input_len) { fail = 1; }
                     else {
                         # 1.2.1 — the compare costs a step per 32 bytes on top
                         # of this step's 1. As one step it let `(a*)\1b` over
