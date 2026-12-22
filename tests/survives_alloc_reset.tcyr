@@ -70,6 +70,12 @@ fn main(): i64 {
     p = _sr_plant();
     assert_eq(niyama_pcre_search(niyama_pcre_compile("a+b"), "zzzaab"), 3, "pcre after the reset and a plant");
     assert_eq(_sr_changed(p), 0, "pcre wrote no planted word");
+    # 1.2.4 — a recursion at offset 0 after a reset: the recursion registers came back zeroed where -1 means none
+    # is open, and the call failed as a loop (cx, agnos: natively they are a mapping no reset touches).
+    assert_eq(niyama_pcre_match(niyama_pcre_compile("(?:q(?<n>x)|(?P>n))"), "x"), 1, "a recursion at offset 0 after the reset");
+    niyama_pcre_match(niyama_pcre_compile("abc"), "abc");
+    alloc_reset();
+    assert_eq(niyama_pcre_match(niyama_pcre_compile("(?:q(?<n>x)|(?P>n))"), "x"), 1, "... and after one more");
 
     test_group("vim");
     alloc_reset();
@@ -84,7 +90,8 @@ fn main(): i64 {
     var f0 = niyama_fuzzy_search(niyama_fuzzy_compile("hello"), "say helo there");
     alloc_reset();
     p = _sr_plant();
-    assert_eq(niyama_fuzzy_search(niyama_fuzzy_compile("hello"), "say helo there"), f0, "fuzzy after the reset: the same answer");
+    var f1 = niyama_fuzzy_search(niyama_fuzzy_compile("hello"), "say helo there");
+    assert_eq(f1, f0, "fuzzy after the reset: the same answer");
     assert_eq(_sr_changed(p), 0, "fuzzy wrote no planted word");
     return assert_summary();
 }

@@ -335,6 +335,10 @@ fn _pcre_lazy_init(): i64 {
     if (_pcre_rtop == 0) { _pcre_err = PCRE_E_TOO_LARGE; return 0; }
     if (_nfa_ready() == 0) { _pcre_err = PCRE_E_TOO_LARGE; return 0; }
     _pcre_bt_cap = _PCRE_BT_INIT;
+    # 1.2.4 — _pcre_rtop is zeroed memory, and "no recursion open" is -1. This
+    # stayed 0 when a reset made cx or agnos take the block again, so the next
+    # recursion read an open one at index 0 and failed as a loop.
+    _pcre_rtop_dirty = 1;
     _pcre_init = 1;
     _pcre_resets = _ny_heap_resets();
     return 0;
