@@ -146,7 +146,8 @@ Since 1.2.4 a conditional `(?(N)…)` counts as a group there.
 
 **Subroutines** (since 1.2.4): `(?P>NAME)` runs the named group's body once,
 however the group itself is quantified. `(?<NAME>…){0}` defines a body to call
-and matches nothing where it stands; it counts toward `PCRE_MAX_INSTRS`.
+and matches nothing where it stands; a `{0}` atom that holds a capturing group
+counts toward `PCRE_MAX_INSTRS`.
 
 ## niyama_fuzzy — Levenshtein edit-distance
 

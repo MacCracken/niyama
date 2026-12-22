@@ -4345,13 +4345,13 @@ var PCRE_OP_UCHAR_CI   = 26;
 var PCRE_OP_LOOKBEHIND  = 28;  # arg1: end_pc; arg2: fixed width
 var PCRE_OP_NLOOKBEHIND = 29;
 # v0.8.0 — recursion `(?R)` (whole pattern), `(?P>NAME)` (named group).
-# Stores the target group_idx in the small field (bits 8..23). The matcher
-# walks the compiled program to find SAVE 2*idx (open) and SAVE 2*idx+1
-# (close), runs the sub-match from open+1 and ends it at close+1; the UNDO
+# Stores the target group_idx in the small field (bits 8..23) and the pcs of
+# the group's SAVE 2*idx (open) and SAVE 2*idx+1 (close) in word1 (since 1.2.4,
+# _pcre_link_calls). The sub-match runs from open and ends at close+1; the UNDO
 # trail rolls its captures back afterwards (ADR 0012), so inner captures don't
 # leak into the outer match. Numeric `(?N)` syntax NOT supported; (?R) and
 # (?P>name) only.
-var PCRE_OP_RECURSE     = 30;  # small field: target group_idx (0..9)
+var PCRE_OP_RECURSE     = 30;  # small field: target group_idx (0..9); word1: its body
 
 # === NFA layout ======================================================
 
@@ -5845,9 +5845,9 @@ fn _pcre_apply_star_inline(body_start, lazy): i64 {
     return 0;
 }
 
-# `loop_start` and `name_start` are _pcre_loop_n and _pcre_name_n as they were
+# `loop_start` and `cap_start` are _pcre_loop_n and _pcre_capture_n as they were
 # before the atom at `atom_start`.
-fn _pcre_apply_brace_q(atom_start, loop_start, name_start): i64 {
+fn _pcre_apply_brace_q(atom_start, loop_start, cap_start): i64 {
     if (_pcre_instr_n == atom_start) { _pcre_err = PCRE_E_SYNTAX; return 0; }
     # v1.0.9 — snapshot the compiled atom; repetitions are relocated copies.
     var tmpl_n = _pcre_tmpl_save(atom_start, _pcre_instr_n);
@@ -5896,11 +5896,13 @@ fn _pcre_apply_brace_q(atom_start, loop_start, name_start): i64 {
             _pcre_apply_star_inline(ts, lazy);
         } else {
             if (n_max == 0) {
-                if (_pcre_name_n > name_start) {
+                if (_pcre_capture_n > cap_start) {
                     # 1.2.4 — `(?<x>..){0}` defines x without matching it here, and
                     # (?P>x) can call it: keep the body, behind a JMP over it. It
                     # was dropped with its name kept, so the pattern compiled and
-                    # each call failed at match time with nothing said.
+                    # each call failed at match time with nothing said. A group
+                    # with no name can be called too, when a later branch of the
+                    # same `(?|...)` names its number: `(?|(a){0}|(?<x>b))(?P>x)`.
                     var skip = _pcre_emit_jmp(0);
                     if (_pcre_err != PCRE_E_OK) { return 0; }
                     _pcre_tmpl_append(atom_start, tmpl_n);
@@ -5978,7 +5980,7 @@ fn _pcre_apply_brace_q(atom_start, loop_start, name_start): i64 {
 fn _pcre_parse_atom(): i64 {
     var atom_start = _pcre_instr_n;
     var loop_start = _pcre_loop_n;
-    var name_start = _pcre_name_n;
+    var cap_start = _pcre_capture_n;
     _pcre_parse_primary();
     if (_pcre_err != PCRE_E_OK) { return 0; }
     if (_pcre_pos >= _pcre_pat_len) { return 0; }
@@ -5987,7 +5989,7 @@ fn _pcre_parse_atom(): i64 {
         _pcre_apply_simple_q(atom_start, c);
     }
     elif (c == 123) {
-        _pcre_apply_brace_q(atom_start, loop_start, name_start);
+        _pcre_apply_brace_q(atom_start, loop_start, cap_start);
     }
     return 0;
 }
@@ -6111,6 +6113,7 @@ fn niyama_pcre_compile(pat): i64 {
         _pcre_last_err = _pcre_err;
         return 0;
     }
+    _pcre_link_calls(instrs, _pcre_instr_n);
     store64(nfa + PCRE_OFF_INSTR_COUNT, _pcre_instr_n);
     store64(nfa + PCRE_OFF_CLASS_COUNT, _pcre_class_n);
     store64(nfa + PCRE_OFF_CAPTURES,    _pcre_capture_n);
@@ -6165,7 +6168,7 @@ fn niyama_pcre_last_callout(): i64 {
 # observable behavior matches an honest mismatch.
 
 # v0.8.0 — locate a group's open/close SAVE pcs by scanning compiled
-# instructions. Used at match time by RECURSE. Group 0 (whole pattern)
+# instructions, for RECURSE. Group 0 (whole pattern)
 # uses the FIRST SAVE 0 (pc 0) and the LAST SAVE 1 (right before
 # MATCH) because `\K` may emit additional SAVE 0 mid-pattern. A group
 # 1-9 has one open/close pair per copy of it: `{n,m}` emits copies (since
@@ -6197,6 +6200,40 @@ fn _pcre_find_group_pcs(instrs, instr_count, group_idx): i64 {
     }
     if (_pcre_grp_open_pc < 0)  { return 0 - 1; }
     if (_pcre_grp_close_pc < 0) { return 0 - 1; }
+    return 0;
+}
+
+# 1.2.4 — write into each RECURSE's word1 where its group's body runs: open pc |
+# close pc << 32, or 0 (it fails). The matcher used to scan the program for them
+# at every call it ran, as one step: `(?<x>)` and 4,000 `(?P>x)` over 1,000 bytes
+# spent 3 to 4 s inside the default step limit. Runs once the program is final,
+# so no later shift moves the pcs.
+fn _pcre_link_calls(instrs, instr_count): i64 {
+    var called = 0;   # bit g: group g is called
+    var i = 0;
+    while (i < instr_count) {
+        var w0 = load64(instrs + i * 16);
+        if ((w0 & 0xFF) == PCRE_OP_RECURSE) { called = called | (1 << ((w0 >> 8) & 0xFF)); }
+        i = i + 1;
+    }
+    var g = 0;
+    while (called != 0) {
+        if ((called & 1) == 1) {
+            var body = 0;
+            if (_pcre_find_group_pcs(instrs, instr_count, g) == 0) {
+                body = _pcre_grp_open_pc | (_pcre_grp_close_pc << 32);
+            }
+            i = 0;
+            while (i < instr_count) {
+                if ((load64(instrs + i * 16) & 0xFFFFFF) == (PCRE_OP_RECURSE | (g << 8))) {
+                    store64(instrs + i * 16 + 8, body);
+                }
+                i = i + 1;
+            }
+        }
+        called = called >> 1;
+        g = g + 1;
+    }
     return 0;
 }
 
@@ -6697,14 +6734,15 @@ fn _pcre_match_run(instrs, instr_count, class_base, input, input_len, start_pos,
                     }
                     var rc_save = 0;
                     if (rc_near >= 0) { rc_save = rc_near; }
+                    var rc_body = load64(instrs + pc * 16 + 8);   # _pcre_link_calls
                     if (rc_loop == 1) { fail = 1; }
-                    elif (_pcre_find_group_pcs(instrs, instr_count, rc_g) < 0) { fail = 1; }
+                    elif (rc_body == 0) { fail = 1; }
                     else {
                         m_tag = _PCRE_BT_MARK | (_PCRE_SUB_RECURSE << 2) | ((pc + 1) << 8) | (rc_g << 36);
                         m_tag = m_tag | (rc_save << 40);
-                        m_body_pc = _pcre_grp_open_pc;
+                        m_body_pc = rc_body & 0xFFFFFFFF;
                         m_body_pos = pos;
-                        m_stop = _pcre_grp_close_pc + 1;
+                        m_stop = (rc_body >> 32) + 1;
                     }
                 }
                 elif (op == PCRE_OP_COND) {

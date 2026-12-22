@@ -11,10 +11,10 @@ surface change; ⚠ some pcre answers change, each to PCRE2's except where noted
   250-group nesting cap.
 - **Answers:** `(?P>NAME)` into a counted group runs its body once, `(?<x>…){0}` can be called, a backreference inside
   its own group fails its path instead of the search, and a loop in a repeated lookahead does not stop early.
-- **Budget:** a pcre search ends when its step limit does and does no per-start work outside it.
+- **Budget:** a pcre search ends when its step limit does, and neither a start nor a `(?P>NAME)` does work outside it.
 - **Scratch:** a refused lazy init keeps its blocks (all engines); a pcre recursion works after `alloc_reset()` on cx /
   agnos.
-- **Gates:** tests 1,214 → 1,290, fuzz 1,727 → 1,729. Bench not measured (shared box).
+- **Gates:** tests 1,214 → 1,297, fuzz 1,727 → 1,729. Bench not measured (shared box).
 
 See CHANGELOG § 1.2.4.
 
@@ -516,9 +516,9 @@ Per ADR 0010 (Surface freeze) + the v0.9.0 review remainders:
 - **`tests/re2.tcyr`** — 265 RE2 assertions (v1.0.9: +24; v1.2.0: +39 —
   `RE2_FLAG_LONGEST`, the single-pass search, codepoint-boundary seeds;
   v1.2.1: +25; v1.2.4: +2).
-- **`tests/pcre.tcyr`** — 360 PCRE assertions (v1.0.9: +19; v1.1.0:
+- **`tests/pcre.tcyr`** — 367 PCRE assertions (v1.0.9: +19; v1.1.0:
   +68 — long subjects, empty iterations, recursion loops, the stack
-  ceiling, no per-call allocation; v1.2.1: +16; v1.2.4: +51 — loop slots,
+  ceiling, no per-call allocation; v1.2.1: +16; v1.2.4: +58 — loop slots,
   nested conditionals, calls into counted and `{0}` groups, open-group
   backreferences, the step budget).
 - **`tests/fuzzy.tcyr`** — 83 fuzzy assertions (v1.0.9: +13; v1.2.1: +11;
@@ -539,13 +539,13 @@ Per ADR 0010 (Surface freeze) + the v0.9.0 review remainders:
 - **`fuzz/{bre,re2,pcre,fuzzy,vim}.fcyr`** — per-engine fuzz harnesses.
 
 Aggregate: `cyrius test` reports **10 files (9 `.tcyr` plus the
-`[build].test` entry), 1,290 assertions**, all passing on x86_64, on
-aarch64, on cx and as a PE under wine. The history is 661
+`[build].test` entry), 1,297 assertions**, all passing on x86_64, on
+aarch64, on macOS, on cx and as a PE under wine. The history is 661
 at v1.0.8 → 741 at v1.0.9 (the P(-1) regression coverage) → 773 at
 v1.0.10 (the cross-engine invariant suite) → 776 at v1.0.13
 (`tests/niyama_raw_include.tcyr`) → 844 at v1.1.0 (the pcre backtrack
 stack) → 1,031 at v1.2.0 (ADR 0013) → 1,157 at v1.2.1 (the P(-1) sweep)
-→ 1,171 at v1.2.2 → 1,214 at v1.2.3 → 1,290 at v1.2.4.
+→ 1,171 at v1.2.2 → 1,214 at v1.2.3 → 1,297 at v1.2.4.
 
 **Correction (v1.0.12):** v1.0.9 and v1.0.10 recorded 747 and 779. The
 per-file counts above were right; the aggregates also added the
