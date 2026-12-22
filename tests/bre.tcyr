@@ -85,8 +85,8 @@ fn main() {
     niyama_bre_compile("a");
     var held = _bre_m_lastgen + _bre_q_splits + _bre_m_saves + _bre_m_msaves + _bre_m_seed + _bre_bt + _bre_bt_slots;
     assert_eq(niyama_bre_compile("a"), 0, "refused again");
-    assert_eq(_bre_m_lastgen + _bre_q_splits + _bre_m_saves + _bre_m_msaves + _bre_m_seed + _bre_bt + _bre_bt_slots, held,
-      "... on the same blocks");
+    held = held - (_bre_m_lastgen + _bre_q_splits + _bre_m_saves + _bre_m_msaves);
+    assert_eq(_bre_m_seed + _bre_bt + _bre_bt_slots, held, "... on the same blocks");
     ALLOC_MAX = cap_saved;
     assert_neq(niyama_bre_compile("a"), 0, "the next compile retries the init");
     ALLOC_MAX = 128;
@@ -566,6 +566,14 @@ fn main() {
     # STEP_LIMIT above in place.
     var hn = niyama_bre_compile("a");
     assert_eq(niyama_bre_search_at(hn, "aa", 2, 5), 0 - 1, "from > len");
+    assert_eq(niyama_bre_last_error(), BRE_E_OK, "... resets last_error");
+    assert_eq(niyama_bre_last_step_count(), 0, "... and the step count");
+    # 1.2.4 — niyama_bre_search on a 0 handle was the one early return left out.
+    niyama_bre_set_step_limit(10);
+    assert_eq(t_search("\\(a*\\)*\\1b", "aaaaaaaaaaaa"), 0 - 1, "a search that gives up");
+    assert_eq(niyama_bre_last_error(), BRE_E_STEP_LIMIT, "... says so");
+    niyama_bre_set_step_limit(1000000);
+    assert_eq(niyama_bre_search(0, "x"), 0 - 1, "a search on a 0 handle");
     assert_eq(niyama_bre_last_error(), BRE_E_OK, "... resets last_error");
     assert_eq(niyama_bre_last_step_count(), 0, "... and the step count");
     var hu = alloc_used();

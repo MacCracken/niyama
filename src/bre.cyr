@@ -1653,6 +1653,9 @@ fn niyama_bre_match(nfa, s): i64 {
 
 # The start of the leftmost-longest match in NUL-terminated `s`, or -1.
 fn niyama_bre_search(nfa, s): i64 {
+    # 1.2.4 — as in niyama_bre_match: a call reports its own outcome.
+    _bre_last_err = BRE_E_OK;
+    _bre_last_step_count = 0;
     if (nfa == 0) { return 0 - 1; }
     var len = strlen(s);
     return niyama_bre_search_at(nfa, s, len, 0);
