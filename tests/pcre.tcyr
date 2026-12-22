@@ -688,6 +688,13 @@ fn main() {
     var ei8 = niyama_pcre_compile("z??(?=[^a]|a*((?<!ab)?))*");
     assert_eq(niyama_pcre_match(ei8, "a"), 1, "quantified lookahead with a capture");
     assert_eq(niyama_pcre_group_start(ei8, 1), 1, "greedy a* inside it reaches 1 (1.0.13: 0)");
+    # 1.2.4 — a loop inside a repeated lookahead: the position goes back at its
+    # end and the loop slots did not, so `(?P>c)+?` stopped one short on the second
+    # pass (a call counts as possibly empty) and never reached the backreference.
+    var ei9 = niyama_pcre_compile("^(?:(?<c>.)(?=(?P>c)+?\\1))+");
+    assert_eq(niyama_pcre_search(ei9, "xyzxy"), 0, "loop in a repeated lookahead");
+    assert_eq(niyama_pcre_group_end(ei9, 0), 2, "... both passes hold");
+    assert_eq(niyama_pcre_group_start(ei9, 1), 1, "... g1 is the second");
     # Loops whose body cannot match empty are not instrumented.
     assert_eq(t_search("(?:ab)*c", "ababc"), 0, "non-nullable loop unchanged");
 

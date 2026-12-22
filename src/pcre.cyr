@@ -2011,8 +2011,21 @@ fn _pcre_bt_unwind(bt, top, mark, saves): i64 {
 # lookaround) slot 0 — the match start, not a user capture — is then reset to its
 # value at entry, so a `\K` inside the lookaround cannot move it (v1.0.9 C8). That
 # value is the `prev` of the region's earliest UNDO of slot 0; with none, slot 0
-# never changed.
+# never changed. 1.2.4 — the loop slots go back to theirs as well: the position
+# does, so a slot the body left could equal it on the next pass, and the loop
+# would read "no progress" after an iteration that consumed text.
 fn _pcre_bt_commit(bt, top, mark, saves, scope0): i64 {
+    if (scope0 == 1) {
+        var b = top - 1;
+        while (b > mark) {
+            var u = load64(bt + b * 8);
+            if ((u & 3) == _PCRE_BT_UNDO) {
+                var ui = (u >> 2) & 0x3FFF;
+                if (ui >= PCRE_MAX_SAVES) { store64(saves + ui * 8, (u >> 16) - 1); }
+            }
+            b = b - 1;
+        }
+    }
     var w = mark - 2;
     var r = mark + 1;
     var have0 = 0;
