@@ -496,6 +496,22 @@ fn main() {
     # The branches of a (?|...) share a number: a call runs the first one's group.
     assert_eq(t_match("^(?|(?<x>a)c|(b)d)(?P>x)$", "aca"),  1, "branch-reset group: its body alone");
     assert_eq(t_match("^(?|(?<x>a)c|(b)d)(?P>x)$", "acac"), 0, "branch-reset group: not the branch's rest");
+    # 1.2.4 — `(?<x>..){0}` defines a group to call and matches nothing itself.
+    # Its body was dropped, so the call failed without a word. PCRE2's answers.
+    var r_def = niyama_pcre_compile("(?<q>\"[^\"]*\"){0}^(?P>q),(?P>q)$");
+    assert_neq(r_def, 0, "a {0} group and two calls to it compile");
+    assert_eq(niyama_pcre_search(r_def, "\"a\",\"b\""), 0, "... and match");
+    assert_eq(niyama_pcre_group_end(r_def, 0), 7, "... all seven bytes");
+    assert_eq(niyama_pcre_group_start(r_def, 1), 0 - 1, "... the group itself unset");
+    assert_eq(t_search("(?<q>\"[^\"]*\"){0}^(?P>q),(?P>q)$", "\"a\",b"), 0 - 1, "... only where the body does");
+    assert_eq(t_match("(?<x>ab){0}^(?P>x)$", "ab"), 1, "a plain one");
+    assert_eq(t_match("(?:(?<x>ab)c){0,0}^(?P>x)$", "ab"), 1, "a name inside a {0,0} atom");
+    assert_eq(t_match("(?:(?<x>a*)*){0}^(?P>x)b$", "aab"), 1, "... whose loops still end");
+    assert_eq(t_match("(?:(?<x>a){0}b){2}(?P>x)$", "bba"), 1, "one in a counted group");
+    assert_eq(t_match("(?<x>a){0}b", "ab"), 0, "it matches nothing where it stands");
+    assert_eq(t_match("(?<x>a){0}+b", "b"), 1, "possessive");
+    assert_eq(t_search("(?<=(?<x>a){0}b)c", "bc"), 1, "zero width in a lookbehind");
+    assert_eq(t_err("(?<=(?<x>a|bc){0,1})d"), PCRE_E_LOOKBEHIND_VARWIDTH, "a {0,1} group there is still refused");
 
     # === Unicode property classes (v0.8.0) ===========================
     test_group("pcre-unicode-props");

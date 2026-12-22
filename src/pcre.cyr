@@ -450,6 +450,13 @@ fn _pcre_compute_width(body_start, body_end): i64 {
         elif (op == PCRE_OP_BOUNDARY)   { width = width + 0; }
         elif (op == PCRE_OP_NBOUNDARY)  { width = width + 0; }
         elif (op == PCRE_OP_CALLOUT)    { width = width + 0; }
+        elif (op == PCRE_OP_JMP) {
+            # 1.2.4 — the JMP over a `{0}` group's body is the one a straight walk
+            # meets: every other sits behind the SPLIT or COND refused below.
+            var to = (w0 >> 32) & 0xFFFFFFFF;
+            if (to <= pc) { return 0 - 1; }
+            pc = to - 1;
+        }
         else { return 0 - 1; }
         pc = pc + 1;
     }
@@ -1603,8 +1610,9 @@ fn _pcre_apply_star_inline(body_start, lazy): i64 {
     return 0;
 }
 
-# `loop_start` is _pcre_loop_n as it was before the atom at `atom_start`.
-fn _pcre_apply_brace_q(atom_start, loop_start): i64 {
+# `loop_start` and `name_start` are _pcre_loop_n and _pcre_name_n as they were
+# before the atom at `atom_start`.
+fn _pcre_apply_brace_q(atom_start, loop_start, name_start): i64 {
     if (_pcre_instr_n == atom_start) { _pcre_err = PCRE_E_SYNTAX; return 0; }
     # v1.0.9 — snapshot the compiled atom; repetitions are relocated copies.
     var tmpl_n = _pcre_tmpl_save(atom_start, _pcre_instr_n);
@@ -1652,11 +1660,25 @@ fn _pcre_apply_brace_q(atom_start, loop_start): i64 {
             if (_pcre_err != PCRE_E_OK) { return 0; }
             _pcre_apply_star_inline(ts, lazy);
         } else {
-            # 1.2.4 — `{0}` drops the atom, and its loop ids with it. They used to
-            # stay counted, so `(?:\b+){0}` repeated grew the loop count with the
-            # pattern's length, past the MAX_INSTRS loop slots _pcre_m_saves has:
-            # every run then wrote -1, and subject positions, beyond that block.
-            if (n_max == 0) { _pcre_loop_n = loop_start; }
+            if (n_max == 0) {
+                if (_pcre_name_n > name_start) {
+                    # 1.2.4 — `(?<x>..){0}` defines x without matching it here, and
+                    # (?P>x) can call it: keep the body, behind a JMP over it. It
+                    # was dropped with its name kept, so the pattern compiled and
+                    # each call failed at match time with nothing said.
+                    var skip = _pcre_emit_jmp(0);
+                    if (_pcre_err != PCRE_E_OK) { return 0; }
+                    _pcre_tmpl_append(atom_start, tmpl_n);
+                    if (_pcre_err != PCRE_E_OK) { return 0; }
+                    _pcre_patch_arg1(skip, _pcre_instr_n);
+                    return 0;
+                }
+                # 1.2.4 — `{0}` drops the atom, and its loop ids with it. They used
+                # to stay counted, so `(?:\b+){0}` repeated grew the loop count with
+                # the pattern's length, past the MAX_INSTRS loop slots _pcre_m_saves
+                # has: every run then wrote -1, and subject positions, beyond it.
+                _pcre_loop_n = loop_start;
+            }
             var sn = 0;
             var k = 0;
             while (k < n_max) {
@@ -1721,6 +1743,7 @@ fn _pcre_apply_brace_q(atom_start, loop_start): i64 {
 fn _pcre_parse_atom(): i64 {
     var atom_start = _pcre_instr_n;
     var loop_start = _pcre_loop_n;
+    var name_start = _pcre_name_n;
     _pcre_parse_primary();
     if (_pcre_err != PCRE_E_OK) { return 0; }
     if (_pcre_pos >= _pcre_pat_len) { return 0; }
@@ -1729,7 +1752,7 @@ fn _pcre_parse_atom(): i64 {
         _pcre_apply_simple_q(atom_start, c);
     }
     elif (c == 123) {
-        _pcre_apply_brace_q(atom_start, loop_start);
+        _pcre_apply_brace_q(atom_start, loop_start, name_start);
     }
     return 0;
 }
