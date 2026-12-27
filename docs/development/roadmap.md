@@ -7,7 +7,7 @@
 > consumers) in [`state.md`](state.md). **When an item ships, delete it
 > here**; its CHANGELOG entry is the record.
 >
-> Last swept: 2026-12-22, at v1.2.4.
+> Last swept: 2026-12-26, at v1.2.5.
 
 ## Where niyama is
 
@@ -47,8 +47,9 @@ each kind of change can land:
   required-literal prefilter took the 300,000-line fixture's `line.*005` to
   60 ms (GNU grep 3.12: 40 ms) and `[0-9][0-9]5 of` to 90 ms (14 ms). What
   remains is per-thread work on lines that do hold the literal: `fixture`
-  is 200 ms against 10 ms. A lazily built DFA for capture-free patterns is
-  the known next step (ADR 0014 § Alternatives); measure with
+  is 200 ms against 10 ms. 1.2.5 made the scan for the literals up to five
+  times cheaper (`line.*005` −24 % instructions), which leaves `fixture` as it
+  was. A lazily built DFA for capture-free patterns is the known next step (ADR 0014 § Alternatives); measure with
   `docs/benchmarks.md` § v1.2.1's fixture table.
 - **Let CI's lint step gate.** `cyrius lint` reports 0 warnings and
   `cyrius doc --check` 0 undocumented functions over `src/`, `tests/` and

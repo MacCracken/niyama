@@ -932,3 +932,104 @@ Same answers on both sides (-1 / step limit; -1; no match).
 | a failed vim compile | 67,800 B | 0 B |
 
 DCE smoke binary **328,968 B → 328,968 B**; the smoke entry links no engine.
+
+## v1.2.5 — the literals by words (instructions, 1.2.4 against 1.2.5)
+
+**Date**: 2026-12-26
+**Cyrius**: 6.8.4, both sides
+**Host**: x86_64 Linux; aarch64 and riscv64 under qemu-user 11.2
+
+### Method
+
+Counted, not timed: the box was shared with other builds, and an instruction count does not move with the load. Each side
+is its `dist/niyama.cyr` in one program that compiles a pattern and searches one subject N times. The figure is the
+count of N searches less the count of none, over N: `perf stat -e instructions:u` with N = 2,000 on x86_64, one line a
+translated instruction (`-one-insn-per-tb -d exec`) with N = 10 under qemu.
+
+An instruction count is not a time. `memchr` waits for its own results where a byte loop runs ahead, so a call costs
+about 5 steps of the loop in instructions and 7 to 10 in time. The numbers in the source (8, 12, 16, 24, 192) were
+chosen by times on x86_64, aarch64 and riscv64 hardware.
+
+### The fixture of § v1.2.1, millions of instructions (x86_64)
+
+One search a line, then one search of all 15,900,000 bytes for something that is not there. The counts found are the
+same on both sides (1,899 / 30,000 / 300,000 / 0).
+
+| Pattern | bre | re2 | vim |
+|---|---|---|---|
+| `line.*005` | 707 → 538 (−24 %) | 699 → 530 (−24 %) | 693 → 524 (−24 %) |
+| `[0-9][0-9]5 of` | 1,083 → 930 (−14 %) | 1,124 → 971 (−14 %) | 1,108 → 956 (−14 %) |
+| `fixture` | 2,485 → 2,457 (−1.1 %) | 2,628 → 2,600 (−1.1 %) | 2,658 → 2,630 (−1.1 %) |
+| `Zebra` (the skip) | 413 → 77 (−81 %) | 413 → 77 (−81 %) | 413 → 77 (−81 %) |
+| `[a-z]Zebra` (the literal test) | 365 → 77 (−79 %) | 365 → 77 (−79 %) | 365 → 77 (−79 %) |
+| `\(Z\)\1` (the backreference matcher's skip) | 413 → 77 (−81 %) | | |
+
+### Short subjects, instructions a search (bre)
+
+Nothing is found in any of them. English is `it was then that all of them saw the old house on the hill again. `,
+repeated; Russian and Japanese are one sentence each, repeated.
+
+| Pattern, subject | bytes | x86_64 | aarch64 | riscv64 |
+|---|--:|---|---|---|
+| `xyz`, English | 16 | 1,507 → 1,451 (−3.7 %) | 1,687 → 1,621 (−3.9 %) | 2,654 → 2,501 (−5.8 %) |
+| `xyz`, English | 64 | 2,755 → 1,758 (−36 %) | 2,791 → 1,887 (−32 %) | 4,718 → 3,048 (−35 %) |
+| `xyz`, English | 256 | 7,747 → 2,694 (−65 %) | 7,207 → 2,631 (−63 %) | 12,974 → 4,632 (−64 %) |
+| `[0-9].*zq`, English | 16 | 750 → 601 (−20 %) | 735 → 649 (−12 %) | 1,192 → 1,048 (−12 %) |
+| `[0-9].*zq`, English | 64 | 1,854 → 835 (−55 %) | 1,599 → 835 (−48 %) | 2,872 → 1,444 (−50 %) |
+| `[0-9].*zq`, English | 256 | 6,270 → 1,771 (−72 %) | 5,055 → 1,579 (−69 %) | 9,592 → 3,028 (−68 %) |
+| `[a-z]* the end`, English | 16 | 745 → 601 (−19 %) | 808 → 649 (−20 %) | 1,306 → 1,048 (−20 %) |
+| `[a-z]* the end`, English | 64 | 2,572 → 991 (−61 %) | 2,509 → 990 (−61 %) | 4,488 → 1,744 (−61 %) |
+| `[a-z]* the end`, English | 256 | 9,811 → 2,503 (−74 %) | 9,393 → 2,280 (−76 %) | 17,338 → 4,396 (−75 %) |
+| `[a-z]57`, `5858…` | 16 | 1,158 → 1,007 (−13 %) | 1,119 → 984 (−12 %) | 1,872 → 1,658 (−11 %) |
+| `[a-z]57`, `5858…` | 64 | 3,486 → 2,379 (−32 %) | 3,135 → 2,111 (−33 %) | 5,592 → 3,743 (−33 %) |
+| `[a-z]57`, `5858…` | 256 | 12,798 → 7,520 (−41 %) | 11,199 → 6,281 (−44 %) | 20,472 → 11,407 (−44 %) |
+| `[a-z]57`, `5888…` | 16 | 954 → 959 (+0.5 %) | 927 → 952 (+2.7 %) | 1,532 → 1,590 (+3.8 %) |
+| `[a-z]57`, `5888…` | 64 | 2,670 → 2,149 (−20 %) | 2,367 → 1,951 (−18 %) | 4,232 → 3,415 (−19 %) |
+| `[a-z]57`, `5888…` | 256 | 9,534 → 6,677 (−30 %) | 8,127 → 5,704 (−30 %) | 15,032 → 10,217 (−32 %) |
+| `ax`, `acac…` | 16 | 10,140 → 10,314 (+1.7 %) | 11,979 → 12,106 (+1.1 %) | 18,088 → 18,425 (+1.9 %) |
+| `ax`, `acac…` | 64 | 37,308 → 37,812 (+1.4 %) | 43,995 → 44,374 (+0.9 %) | 66,496 → 67,511 (+1.5 %) |
+| `ax`, `acac…` | 256 | 145,980 → 147,732 (+1.2 %) | 172,059 → 173,398 (+0.8 %) | 260,128 → 263,735 (+1.4 %) |
+| `ax`, `acccaccc…` | 16 | 5,848 → 5,890 (+0.7 %) | 6,875 → 6,890 (+0.2 %) | 10,420 → 10,489 (+0.7 %) |
+| `ax`, `acccaccc…` | 64 | 20,140 → 20,176 (+0.2 %) | 23,579 → 23,550 (−0.1 %) | 35,824 → 35,867 (+0.1 %) |
+| `ax`, `acccaccc…` | 256 | 77,308 → 77,296 (0.0 %) | 90,395 → 90,174 (−0.2 %) | 137,440 → 137,339 (−0.1 %) |
+| `[a-z]привет`, Russian | 16 | 622 → 564 (−9.3 %) | 651 → 606 (−6.9 %) | 1,012 → 934 (−7.7 %) |
+| `[a-z]привет`, Russian | 64 | 2,584 → 1,500 (−42 %) | 2,272 → 1,407 (−38 %) | 4,035 → 2,440 (−40 %) |
+| `[a-z]привет`, Russian | 256 | 9,949 → 2,774 (−72 %) | 8,453 → 2,442 (−71 %) | 15,583 → 4,572 (−71 %) |
+| `[a-z]日本`, Japanese | 16 | 709 → 601 (−15 %) | 711 → 649 (−8.7 %) | 1,137 → 1,048 (−7.8 %) |
+| `[a-z]日本`, Japanese | 64 | 2,028 → 1,328 (−35 %) | 1,841 → 1,402 (−24 %) | 3,294 → 2,474 (−25 %) |
+| `[a-z]日本`, Japanese | 256 | 7,109 → 3,568 (−50 %) | 6,082 → 3,667 (−40 %) | 11,419 → 6,907 (−40 %) |
+
+The dearest of these rows on aarch64 and riscv64 is the known one, `5888…` at 16 bytes: the byte looked for is every
+fourth of a short subject. In re2 and vim it takes 3.0 % more on aarch64 and 4.1 % on riscv64.
+
+### Where the guess of the rare byte is wrong (bre)
+
+Which byte of a literal is rare is a fixed guess at text. Here it is wrong: the subject is made of the byte looked for,
+and the literal's first byte, which 1.2.4 looked for, is nowhere. In the first pattern `5` is at every place. In the second
+the `5` and the `t` before it, which is tested next, are at every second place, so each of these places costs a call of
+`memeq`.
+
+| Pattern, subject | bytes | x86_64 | aarch64 | riscv64 |
+|---|--:|---|---|---|
+| `[a-z]e5`, `5555…` | 16 | 750 → 1,091 (+45 %) | 732 → 1,037 (+42 %) | 1,186 → 1,771 (+49 %) |
+| `[a-z]e5`, `5555…` | 64 | 1,854 → 2,770 (+49 %) | 1,596 → 2,372 (+49 %) | 2,866 → 4,292 (+50 %) |
+| `[a-z]e5`, `5555…` | 256 | 6,270 → 9,101 (+45 %) | 5,052 → 7,342 (+45 %) | 9,586 → 13,644 (+42 %) |
+| `[a-z]et5`, `t5t5…` | 16 | 727 → 1,307 (+80 %) | 714 → 1,249 (+75 %) | 1,151 → 2,076 (+80 %) |
+| `[a-z]et5`, `t5t5…` | 64 | 1,831 → 3,879 (+112 %) | 1,578 → 3,432 (+117 %) | 2,831 → 5,865 (+107 %) |
+| `[a-z]et5`, `t5t5…` | 256 | 6,247 → 13,820 (+121 %) | 5,034 → 11,826 (+135 %) | 9,551 → 20,345 (+113 %) |
+
+At 4,096 bytes on x86_64 it is +39 % and +121 %: the share does not grow with the length. re2 and vim are within 10 points
+of bre. The skip guesses nothing; its dearest row is a first byte that comes back every 18 bytes, just past the 16 that are
+walked: `xb` over an `x` and 17 `c`, 256 bytes, 24,045 → 25,215 (+4.9 %).
+
+At other lengths (x86_64, these patterns, the three engines): from 16 to 256 bytes no row takes over 2 % more (`ax` over
+`acac…`, where the skip has a byte or two to go). Below 16 the literal test has more to set up than it saves, about 60
+instructions: up to 17 % on a search of 350 (`[0-9].*zq` at 2 bytes, and `[a-z]* the end` at 8, a subject as long as the
+literal). A subject shorter than the literal takes 3 % less.
+
+### Compiles, instructions (x86_64)
+
+The rarest byte is picked at compile time, so a compile costs more for each byte of the literals it keeps. Of the patterns
+of niyama's own bench, bre's `.*foo.*bar` (9,152 → 9,472, +3.5 %) and vim's `foo\zsbar\zebaz` (+3.4 %) are the dearest;
+`needle`, which starts with its literal, takes what it took. `[a-z]* the end` takes 1.5 to 2.8 % more over the three engines,
+one literal of 16 bytes 2.6 to 4.5 %, four of them 5.2 to 6.5 %, and eleven literals of 1 to 11 bytes 7.0 % (bre).

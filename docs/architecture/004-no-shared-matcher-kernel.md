@@ -93,7 +93,8 @@ These all stay duplicated through v1.0 by design.
   program) and the required-literal analysis (`_nfa_find_lits`,
   `_nfa_lits_ok`). The literal analysis reads a finished program and the
   check runs before any thread is seeded; neither touches matcher control
-  flow.
+  flow. 1.2.5 added `_nfa_next`, the far half of the first-byte skip: it
+  answers where the next such byte is, and the matcher decides what to do.
 
 Pattern: utility modules that supply *data tables* and *parsers*
 are fine to share. Modules that own *matcher control flow* are

@@ -74,6 +74,9 @@ own and were not counted; they are now.)
   ends every other start at once.
 - *At match time.* A Pike search or match checks that each run occurs in
   `s[from..len)`, and answers -1 before seeding a thread if one does not.
+  (1.2.5: it looks for the run's rarest byte with `memchr`, where it looked
+  for the first one a byte at a time. The place of that byte and of a second
+  one, tested before the whole run is, ride in the run's length word.)
 - *Not covered.* bre's backreference matcher, so its step accounting is
   untouched, and pcre, whose lookarounds and `\K` break the "every path"
   argument.

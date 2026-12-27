@@ -5,7 +5,17 @@
 
 ## Version
 
-**1.2.4** — ten repairs, eight in pcre ([audit](../audit/2026-12-22-audit.md)); pin cyrius 6.8.0, cut 2026-12-22. No
+**1.2.5** — bre, re2 and vim look for a pattern's literals a word at a time; pin cyrius 6.8.4, cut 2026-12-26. No
+surface change and no changed answer.
+- **The literal test** looks for a literal's rarest byte by `memchr`, with short stretches a byte at a time; **the skip**
+  to the next first byte walks 16 bytes, then calls `memchr`.
+- **Gates:** tests 1,297 → 1,340 (`tests/literal_search.tcyr`: subjects that end where their page does), fuzz unchanged.
+- **Bench**, in instructions on x86_64: the fixture's `line.*005` −24 %, a 256-byte search without the literal −72 %, no row
+  of 16 bytes and up over +5 %; where the guess of the rare byte is wrong, up to +121 %. Not timed (shared box).
+
+See CHANGELOG § 1.2.5.
+
+Before it: **1.2.4** — ten repairs, eight in pcre ([audit](../audit/2026-12-22-audit.md)); pin cyrius 6.8.0, cut 2026-12-22. No
 surface change; ⚠ some pcre answers change, each to PCRE2's except where noted in the CHANGELOG.
 - **Memory and crashes:** a crafted pattern no longer writes past pcre's loop slots, and conditionals count toward the
   250-group nesting cap.
@@ -267,7 +277,7 @@ release-tag dust through the v0.8.0 → v0.9.0 → v1.0 sequence.
 
 ## Toolchain
 
-- **Cyrius pin**: `6.8.0` (in `cyrius.cyml [package].cyrius`).
+- **Cyrius pin**: `6.8.4` (in `cyrius.cyml [package].cyrius`).
   Floor remains `5.8.65` for stdlib `lib/unicode/` per ADR 0008
   (categories at .49, casefold at .50, normalize at .51, codec
   lift at .55, NFKC/NFKD at .60). Bump history: `5.8.42`
@@ -278,7 +288,7 @@ release-tag dust through the v0.8.0 → v0.9.0 → v1.0 sequence.
   → `6.6.6` at v1.0.12 → `6.6.18` at v1.0.13 → `6.7.5` at v1.1.0
   → `6.7.18` at v1.2.0 → `6.7.19` at v1.2.2 → `6.7.23` at v1.2.3 (from which
   the bundle on its own needs 6.7.23: its requires block names that
-  release's new `lib/unicode/` files) → `6.8.0` at v1.2.4.
+  release's new `lib/unicode/` files) → `6.8.0` at v1.2.4 → `6.8.4` at v1.2.5.
   Each matched the installed wrapper at the time, and none required an
   engine source change. niyama adopts no 6.7.x syntax (no `const`,
   `bool`, `loop` or if-expression); only the pin moved.
@@ -361,10 +371,11 @@ release-tag dust through the v0.8.0 → v0.9.0 → v1.0 sequence.
   `_nfa_tmpl_save`, `_nfa_tmpl_reloc`, `_nfa_zero_class`,
   `_nfa_lit_byte`; since 1.2.1 also `_nfa_publish` (the right-sized copy of
   a compiled program), `_nfa_range_dash`, and the required-literal analysis
-  and check (`_nfa_find_lits`, `_nfa_lits_ok`). Takes `instr_base` explicitly
+  and check (`_nfa_find_lits`, `_nfa_lits_ok`); since 1.2.5 `_nfa_next`, the
+  far half of the first-byte skip. Takes `instr_base` explicitly
   rather than reading an engine global, which is what makes sharing
   possible. **Must come first** in `[lib] modules` and in every
-  test/fuzz/bench include list — Cyrius is single-pass. ~350 lines.
+  test/fuzz/bench include list — Cyrius is single-pass. ~440 lines.
 - **`src/posix_classes.cyr`** — shared POSIX bracket-class fillers
   + name recognizer (v0.7.0). vim folded onto this module at v0.8.0.
 - **`src/unicode_props.cyr`** — shared `\p{NAME}` / `\P{NAME}`
@@ -477,8 +488,8 @@ Per ADR 0010 (Surface freeze) + the v0.9.0 review remainders:
   (v1.0.8) for downstream `cyrius deps`, checked in alongside the bundle.
   Since v1.0.13 (cyrius 6.6.18) it lists only the leaves the
   compile-verify proves the bundle needs: 4 (`unicode alloc string str`)
-  through 1.2.0, 3 (`alloc string unicode`) since 1.2.1, when fuzzy
-  stopped calling `str_*`. It listed all 9 declared leaves before.
+  through 1.2.0, 3 (`alloc string unicode`) at 1.2.1, when fuzzy
+  stopped calling `str_*`, and 4 again since 1.2.2, with `mmap`. It listed all 9 declared leaves before.
 - **Requires block (v1.0.13).** The bundle opens with a compile-verified
   `include "lib/…"` per sidecar leaf, so `include "dist/niyama.cyr"` alone
   compiles. `tests/niyama_raw_include.tcyr` pins it; CI builds that file
@@ -493,8 +504,8 @@ Per ADR 0010 (Surface freeze) + the v0.9.0 review remainders:
   `lib/unicode/{categories,casefold,normalize}.cyr` (and, through 1.2.0,
   `lib/str.cyr`).
   ADR 0010 locks its public symbol set.
-- **Fold copy.** cyrius 6.8.0 vendors niyama **1.2.3** as
-  `lib/niyama.cyr`. 1.2.4 reaches it on cyrius's next refold from the tag.
+- **Fold copy.** cyrius 6.8.4 vendors niyama **1.2.4** as
+  `lib/niyama.cyr`. 1.2.5 reaches it on cyrius's next refold from the tag.
   cyrius's folds-parity gate compiles the fold for agnos.
 
 ## Tests
@@ -532,20 +543,27 @@ Per ADR 0010 (Surface freeze) + the v0.9.0 review remainders:
 - **`tests/strict_utf8.tcyr`** — 43 assertions (v1.2.3): overlong forms,
   surrogates, values past U+10FFFF and characters cut short, in every
   engine, and in a pattern.
+- **`tests/literal_search.tcyr`** — 43 assertions (v1.2.5): the search for a
+  pattern's literals reads its subject and no more (each subject ends where
+  its page does, and the next page cannot be read), agrees with a plain loop
+  on random literals, and picks the byte and keeps the literals it should; a
+  pattern can be compiled before the engines' globals are set. On cx, agnos
+  and Windows the row for the unreadable page is skipped by name: there is no
+  such page. Elsewhere it fails without one.
 - **`tests/{bre,re2,pcre,fuzzy,vim}.bcyr`** — per-engine bench harnesses.
 - `tests/niyama.bcyr` — scaffold smoke bench (1 row). Repaired at
   v1.0.8; it had never compiled, calling a `bench()` entry point
   stdlib does not expose. 6 runnable bench harnesses total.
 - **`fuzz/{bre,re2,pcre,fuzzy,vim}.fcyr`** — per-engine fuzz harnesses.
 
-Aggregate: `cyrius test` reports **10 files (9 `.tcyr` plus the
-`[build].test` entry), 1,297 assertions**, all passing on x86_64, on
-aarch64, on macOS, on cx and as a PE under wine. The history is 661
+Aggregate: `cyrius test` reports **11 files (10 `.tcyr` plus the
+`[build].test` entry), 1,340 assertions**, all passing on x86_64, on
+aarch64, on riscv64, on macOS and on Windows (hardware, v1.2.5). The history is 661
 at v1.0.8 → 741 at v1.0.9 (the P(-1) regression coverage) → 773 at
 v1.0.10 (the cross-engine invariant suite) → 776 at v1.0.13
 (`tests/niyama_raw_include.tcyr`) → 844 at v1.1.0 (the pcre backtrack
 stack) → 1,031 at v1.2.0 (ADR 0013) → 1,157 at v1.2.1 (the P(-1) sweep)
-→ 1,171 at v1.2.2 → 1,214 at v1.2.3 → 1,297 at v1.2.4.
+→ 1,171 at v1.2.2 → 1,214 at v1.2.3 → 1,297 at v1.2.4 → 1,340 at v1.2.5.
 
 **Correction (v1.0.12):** v1.0.9 and v1.0.10 recorded 747 and 779. The
 per-file counts above were right; the aggregates also added the
@@ -579,7 +597,7 @@ Direct (declared in `cyrius.cyml`):
   0008 — pulls in the `lib/unicode/{categories,casefold,normalize,
   _decode}.cyr` tree.)
 
-`cyrius deps` vendors those 10 leaves as 38 files including transitive
+`cyrius deps` vendors those 10 leaves as 39 files including transitive
 includes. Since v1.0.12 each is locked by sha256 in `cyrius.lock`, stamped
 with the pin, and CI checks it with `cyrius deps --verify`. niyama has no
 git `[deps.*]` entries, so `cyrius update` has nothing to move.
