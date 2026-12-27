@@ -82,11 +82,6 @@ fn _nfa_ready(): i64 {
     return 1;
 }
 
-# 1.2.5 — how frequent each byte from 32 to 127 is in text, '0' rare to '3' frequent: space e t a o i n s r h are 3;
-# 0, 1 and the other letters 2; the digits from 2 on 1; j q x z, capitals and signs 0. It is only an order to choose
-# by: a wrong guess costs time, never an answer.
-var _NFA_RANKS = "300000000000000022111111110000000000000000000000000000000000000003222322330222332033322202000000";
-
 # Keep the run of `k` CHARs at `pc` in _nfa_lit_block: its first _NFA_LIT_MAX
 # bytes (a prefix of a required string is required too), replacing the
 # shortest kept run once _NFA_LITS are held.
@@ -110,6 +105,11 @@ fn _nfa_keep_lit(instrs, pc, k): i64 {
     var j = 0;
     var at = 0;                                  # the place of its rarest byte
     var rank = 99;
+    # 1.2.5 — how frequent each byte from 32 to 127 is in text, '0' rare to '3' frequent: space e t a o i n s r h are
+    # 3; 0, 1 and the other letters 2; the digits from 2 on 1; j q x z, capitals and signs 0. It is only an order to
+    # choose by: a wrong guess costs time, never an answer. It is no global: a program can compile a pattern while its
+    # own globals are set up, before niyama's are, and a global string is 0 until then.
+    var ranks = "300000000000000022111111110000000000000000000000000000000000000003222322330222332033322202000000";
     while (j < k) {
         var c = (load64(instrs + (pc + j) * 16) >> 8) & 0xFF;
         store8(e + 8 + j, c);
@@ -117,7 +117,7 @@ fn _nfa_keep_lit(instrs, pc, k): i64 {
         var cr = 48;
         if (c >= 192) { cr = 51; }
         elif (c >= 128 || c == 10) { cr = 50; }
-        elif (c >= 32) { cr = load8(_NFA_RANKS + c - 32); }
+        elif (c >= 32) { cr = load8(ranks + c - 32); }
         if (cr < rank) { rank = cr; at = j; }
         j = j + 1;
     }
@@ -192,10 +192,10 @@ fn _nfa_find_lits(instrs, n): i64 {
 
 # 1 when every literal in block `blk` occurs in s[from..len), else 0.
 #
-# The byte looked for is the literal's rarest by _NFA_RANKS, not its first: the first of ` the end` is every fifth
-# byte of a text. memchr goes from one to the next. A call costs what seven to ten steps of a byte loop do. So the last
-# 8 places are walked, and after a hop of under 16 bytes the search goes on a byte at a time for a stretch: 24 bytes,
-# twice as long after each short hop (up to 192), half as long after each far one (down to 12).
+# The byte looked for is the literal's rarest by the table in _nfa_keep_lit, not its first: the first of ` the end` is
+# every fifth byte of a text. memchr goes from one to the next. A call costs what seven to ten steps of a byte loop do.
+# So the last 8 places are walked, and after a hop of under 16 bytes the search goes on a byte at a time for a stretch:
+# 24 bytes, twice as long after each short hop (up to 192), half as long after each far one (down to 12).
 #
 # `q` is an address, so that a step adds nothing up, and it is declared first: x86_64 keeps a function's first locals in
 # registers.

@@ -13,6 +13,11 @@ include "lib/unicode/categories.cyr"
 include "lib/unicode/casefold.cyr"
 include "lib/unicode/normalize.cyr"
 include "lib/mmap.cyr"
+
+# A pattern compiled while this program's globals are set up, before those of the engines, which are included below.
+fn _ls_first(): i64 { alloc_init(); return niyama_bre_compile("[0-9]abc"); }
+var _ls_early = _ls_first();
+
 include "src/keep.cyr"
 include "src/nfa_edit.cyr"
 include "src/posix_classes.cyr"
@@ -140,6 +145,10 @@ fn _ls_picked(pat): i64 {
 # Run every test group; the exit code is the failure count.
 fn main() {
     alloc_init();
+    test_group("a pattern compiled before the engines' globals are set");
+    assert(_ls_early != 0, "it compiles");
+    assert_eq(niyama_bre_search_at(_ls_early, "xx7abcx", 7, 0), 2, "[0-9]abc");
+
     #ifdef CYRIUS_TARGET_CX
     _ls_step = 30;
     _ls_edge = alloc(_LS_SPAN * 2) + _LS_SPAN;
