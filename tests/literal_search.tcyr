@@ -29,6 +29,7 @@ include "src/vim.cyr"
 var _LS_SPAN = 65536;          # a whole number of pages on every host (macOS on arm64 has pages of 16 KiB)
 var _ls_edge = 0;              # one past the last readable byte
 var _ls_guard = 0;             # 1 when the byte there is not readable
+var _ls_no_guard = 0;          # 1 on a target that has no such page; on the others the row that asks for it can fail
 var _ls_step = 1;              # 30 on cx, whose interpreter takes a minute for every length
 
 # Compile `p` with engine `e`: 0 bre, 1 re2, 2 vim.
@@ -142,6 +143,13 @@ fn _ls_picked(pat): i64 {
     return at * 10 + by;
 }
 
+# The lengths of the literals that the last compile kept, one digit each, in the order of their places.
+fn _ls_kept(): i64 {
+    var all = 0;
+    for (var i = 0; i < load64(_nfa_lit_block); i += 1) { all = all * 10 + load8(_nfa_lit_block + 8 + i * 24); }
+    return all;
+}
+
 # Run every test group; the exit code is the failure count.
 fn main() {
     alloc_init();
@@ -150,8 +158,16 @@ fn main() {
     assert_eq(niyama_bre_search_at(_ls_early, "xx7abcx", 7, 0), 2, "[0-9]abc");
 
     #ifdef CYRIUS_TARGET_CX
+    _ls_no_guard = 1;
     _ls_step = 30;
     _ls_edge = alloc(_LS_SPAN * 2) + _LS_SPAN;
+    #endif
+    #ifdef CYRIUS_TARGET_AGNOS
+    _ls_no_guard = 1;
+    _ls_edge = alloc(_LS_SPAN * 2) + _LS_SPAN;
+    #endif
+    #ifdef CYRIUS_TARGET_WIN
+    _ls_no_guard = 1;
     #endif
     #ifndef CYRIUS_TARGET_CX
     var m = mmap_anon(_LS_SPAN * 2);
@@ -162,8 +178,8 @@ fn main() {
     #endif
 
     test_group("subjects that end where their page does");
-    if (_ls_guard == 1) { assert(1, "the byte behind each subject cannot be read"); }
-    else { assert_skip("no unreadable page here: the answers alone are tested"); }
+    if (_ls_no_guard == 1) { assert_skip("no unreadable page here: the answers alone are tested"); }
+    else { assert(_ls_guard, "the byte behind each subject cannot be read"); }
     if (_ls_edge == 0) { assert(0, "no memory for the subjects"); return assert_summary(); }
     var who: i64[3];
     who[0] = "bre"; who[1] = "re2"; who[2] = "vim";
@@ -199,6 +215,10 @@ fn main() {
     # In UTF-8 text the lead byte is the frequent one: d0 is every second byte of this pattern's language.
     assert_eq(_ls_picked("[0-9]\xd0\xbf\xd1\x80"), 10, "two letters of two bytes: the second byte");
     assert_eq(_ls_picked("[0-9]\xe6\x97\xa5"), 10, "a letter of three bytes: the second byte");
+
+    test_group("the four literals that are kept");
+    assert(niyama_bre_compile("[0-9]abc.xy.abcd.abcde.abcdef") != 0, "five literals of 2 to 6 bytes compile");
+    assert_eq(_ls_kept(), 3645, "the longest takes the place of the shortest");
 
     return assert_summary();
 }
