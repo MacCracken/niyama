@@ -1,0 +1,198 @@
+# tests/literal_search.tcyr — 1.2.5: the search for a pattern's literals reads its subject and no more.
+#
+# bre, re2 and vim test that a subject holds every literal the pattern requires (_nfa_lits_ok), and skip to the next
+# byte a match can start with. Both go by memchr and by short stretches of single bytes. A bound that is off by a few
+# changes no answer as long as the byte behind the subject can be read, so here it cannot: each subject ends where its
+# page does and the next page is not readable.
+include "lib/alloc.cyr"
+include "lib/string.cyr"
+include "lib/assert.cyr"
+include "lib/vec.cyr"
+include "lib/str.cyr"
+include "lib/unicode/categories.cyr"
+include "lib/unicode/casefold.cyr"
+include "lib/unicode/normalize.cyr"
+include "lib/mmap.cyr"
+include "src/keep.cyr"
+include "src/nfa_edit.cyr"
+include "src/posix_classes.cyr"
+include "src/unicode_props.cyr"
+include "src/bre.cyr"
+include "src/re2.cyr"
+include "src/vim.cyr"
+
+var _LS_SPAN = 65536;          # a whole number of pages on every host (macOS on arm64 has pages of 16 KiB)
+var _ls_edge = 0;              # one past the last readable byte
+var _ls_guard = 0;             # 1 when the byte there is not readable
+var _ls_step = 1;              # 30 on cx, whose interpreter takes a minute for every length
+
+# Compile `p` with engine `e`: 0 bre, 1 re2, 2 vim.
+fn _ls_comp(e, p): i64 {
+    if (e == 0) { return niyama_bre_compile(p); }
+    if (e == 1) { return niyama_re2_compile(p); }
+    return niyama_vim_compile(p);
+}
+
+# Search s[0..n) from the start with that engine.
+fn _ls_at(e, re, s, n): i64 {
+    if (e == 0) { return niyama_bre_search_at(re, s, n, 0); }
+    if (e == 1) { return niyama_re2_search_at(re, s, n, 0); }
+    return niyama_vim_search_at(re, s, n, 0);
+}
+
+# The wrong answers of `pat` over subjects of 0 to 90 bytes that end at the edge: `fill` over and over, and `what` at
+# each place and nowhere. A match starts `lead` bytes into `what`, or `lead` bytes before it when `lead` is negative.
+fn _ls_wrong(e, pat, fill, what, lead): i64 {
+    var re = _ls_comp(e, pat);
+    if (re == 0) { return 0 - 1; }
+    var w = strlen(what);
+    var f = strlen(fill);
+    var bad = 0;
+    for (var n = 0; n <= 90; n += _ls_step) {
+        var s = _ls_edge - n;
+        for (var h = 0 - 1; h + w <= n; h += 1) {
+            for (var i = 0; i < n; i += 1) { store8(s + i, load8(fill + i % f)); }
+            if (h >= 0) { memcpy(s + h, what, w); }
+            var want = 0 - 1;
+            if (h >= 0 && h + lead >= 0) { want = h + lead; }
+            if (_ls_at(e, re, s, n) != want) { bad += 1; }
+        }
+    }
+    return bad;
+}
+
+var _ls_rng = 88172645463325252;
+# A number from 0 up to, but not, n.
+fn _ls_rnd(n): i64 {
+    _ls_rng = _ls_rng ^ (_ls_rng << 13);
+    _ls_rng = _ls_rng ^ (_ls_rng >> 7);
+    _ls_rng = _ls_rng ^ (_ls_rng << 17);
+    return (_ls_rng & 0x7FFFFFFF) % n;
+}
+
+# 1 when all `k` bytes at `lit` occur in s[from..len), by the plainest loop there is.
+fn _ls_has(lit, k, s, from, len): i64 {
+    for (var p = from; p + k <= len; p += 1) {
+        var j = 0;
+        while (j < k && load8(s + p + j) == load8(lit + j)) { j += 1; }
+        if (j == k) { return 1; }
+    }
+    return 0;
+}
+
+# `rounds` blocks of 1 to 4 literals of 1 to 16 bytes from a small alphabet, each against subjects that end at the edge:
+# the rounds where _nfa_lits_ok or _nfa_next does not say what the plain loop does.
+fn _ls_random(rounds): i64 {
+    var alpha = "aabte 01x5\n\xd0\xbf\xe6";
+    var ins: i64[34];
+    var bad = 0;
+    for (var r = 0; r < rounds; r += 1) {
+        store64(_nfa_lit_block, 0);
+        var letters = 2 + _ls_rnd(12);
+        var lits = 1 + _ls_rnd(4);
+        var longest = 1 + _ls_rnd(3);
+        if (_ls_rnd(4) == 0) { longest = 16; }
+        for (var i = 0; i < lits; i += 1) {
+            var k = 1 + _ls_rnd(longest);
+            for (var j = 0; j < k; j += 1) { ins[j * 2] = _NFA_OP_CHAR | (load8(alpha + _ls_rnd(letters)) << 8); }
+            _nfa_keep_lit(&ins, 0, k);
+        }
+        var n = _ls_rnd(1 + _ls_rnd(400));
+        var s = _ls_edge - n;
+        for (var i = 0; i < n; i += 1) { store8(s + i, load8(alpha + _ls_rnd(letters))); }
+        # Half of the time every literal is somewhere in it, unless a later one covers it.
+        if (_ls_rnd(2) == 0) {
+            for (var i = 0; i < lits; i += 1) {
+                var e = _nfa_lit_block + 8 + i * 24;
+                var k = load8(e);
+                if (k <= n) { memcpy(s + _ls_rnd(n - k + 1), e + 8, k); }
+            }
+        }
+        var from = 0;
+        if (_ls_rnd(3) == 0) { from = _ls_rnd(n + 1); }
+        var want = 1;
+        for (var i = 0; i < lits; i += 1) {
+            var e = _nfa_lit_block + 8 + i * 24;
+            if (_ls_has(e + 8, load8(e), s, from, n) == 0) { want = 0; }
+        }
+        if (_nfa_lits_ok(_nfa_lit_block, s, from, n) != want) { bad += 1; }
+        var c = load8(alpha + _ls_rnd(14));
+        var at = from;
+        while (at < n && load8(s + at) != c) { at += 1; }
+        if (_nfa_next(s, from, n, c) != at) { bad += 1; }
+    }
+    return bad;
+}
+
+# Which byte of the only literal of bre pattern `pat` is looked for, and by which other one it is tested: the first
+# as 10 * its place, plus the second one's place.
+fn _ls_picked(pat): i64 {
+    if (niyama_bre_compile(pat) == 0) { return 0 - 1; }
+    if (load64(_nfa_lit_block) != 1) { return 0 - 2; }
+    var e = _nfa_lit_block + 8;
+    var at = load8(e + 1);
+    var by = at + load8(e + 2) - 1;
+    if (load8(e + 3) != load8(e + 8 + at)) { return 0 - 3; }
+    if (load8(e + 4) != load8(e + 8 + by)) { return 0 - 4; }
+    return at * 10 + by;
+}
+
+# Run every test group; the exit code is the failure count.
+fn main() {
+    alloc_init();
+    #ifdef CYRIUS_TARGET_CX
+    _ls_step = 30;
+    _ls_edge = alloc(_LS_SPAN * 2) + _LS_SPAN;
+    #endif
+    #ifndef CYRIUS_TARGET_CX
+    var m = mmap_anon(_LS_SPAN * 2);
+    if (m > 0) {
+        _ls_edge = m + _LS_SPAN;
+        if (cyr_mprotect(_ls_edge, _LS_SPAN, 0) == 0) { _ls_guard = 1; }
+    }
+    #endif
+
+    test_group("subjects that end where their page does");
+    if (_ls_guard == 1) { assert(1, "the byte behind each subject cannot be read"); }
+    else { assert_skip("no unreadable page here: the answers alone are tested"); }
+    if (_ls_edge == 0) { assert(0, "no memory for the subjects"); return assert_summary(); }
+    var who: i64[3];
+    who[0] = "bre"; who[1] = "re2"; who[2] = "vim";
+    for (var e = 0; e < 3; e += 1) {
+        println(who[e]);
+        # The skip to the first byte.
+        assert_eq(_ls_wrong(e, "x", "a", "x", 0), 0, "x");
+        assert_eq(_ls_wrong(e, "xyz", "a", "xyz", 0), 0, "xyz");
+        assert_eq(_ls_wrong(e, "xyz", "xa", "xyz", 0), 0, "xyz over xaxa");
+        # The literal test: the byte looked for is the only, the first, the middle and the last one.
+        assert_eq(_ls_wrong(e, "[a-c]x", "a", "x", 0 - 1), 0, "[a-c]x");
+        assert_eq(_ls_wrong(e, "[a-c]xyz", "a", "xyz", 0 - 1), 0, "[a-c]xyz");
+        assert_eq(_ls_wrong(e, "[a-c]xyz", "xaza", "axyz", 0), 0, "[a-c]xyz over xazaxaza");
+        assert_eq(_ls_wrong(e, "[a-c]exe", "a", "exe", 0 - 1), 0, "[a-c]exe");
+        assert_eq(_ls_wrong(e, "[a-c]exe", "xeaa", "aexe", 0), 0, "[a-c]exe over xeaaxeaa");
+        assert_eq(_ls_wrong(e, "[a-c]eex", "a", "eex", 0 - 1), 0, "[a-c]eex");
+        assert_eq(_ls_wrong(e, "[a-c]eex", "xeaa", "aeex", 0), 0, "[a-c]eex over xeaaxeaa");
+    }
+    # The skip of bre's backreference matcher.
+    assert_eq(_ls_wrong(0, "\\(x\\)\\1", "a", "xx", 0), 0, "bre \\(x\\)\\1");
+
+    test_group("against the plain loop");
+    _nfa_init();
+    var rounds = 60000;
+    if (_ls_step != 1) { rounds = 300; }
+    assert_eq(_ls_random(rounds), 0, "random literals over random subjects");
+
+    test_group("the byte that is looked for");
+    assert_eq(_ls_picked("[0-9]x"), 0, "x: itself");
+    assert_eq(_ls_picked("[0-9]xe"), 1, "xe: x, tested by the e");
+    assert_eq(_ls_picked("[0-9]exe"), 10, "exe: x, tested by the first e");
+    assert_eq(_ls_picked("[0-9] the end"), 76, "` the end`: d, tested by the n");
+    # In UTF-8 text the lead byte is the frequent one: d0 is every second byte of this pattern's language.
+    assert_eq(_ls_picked("[0-9]\xd0\xbf\xd1\x80"), 10, "two letters of two bytes: the second byte");
+    assert_eq(_ls_picked("[0-9]\xe6\x97\xa5"), 10, "a letter of three bytes: the second byte");
+
+    return assert_summary();
+}
+
+var exit_code = main();
+syscall(60, exit_code);

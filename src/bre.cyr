@@ -1257,13 +1257,18 @@ fn _bre_pike_exec(nfa, input, input_len, from, anchored): i64 {
             if (first >= 0) {
                 if (load64(cur) == 0) {
                     # Nothing alive: the next match starts at a `first` byte.
-                    var p2 = pos;
-                    var scan = 1;
-                    while (scan == 1) {
-                        if (p2 >= input_len) { scan = 0; }
-                        elif (load8(input + p2) == first) { scan = 0; }
-                        else { p2 = p2 + 1; }
+                    # 16 bytes one at a time (a near one costs less that way
+                    # than a call, and so does a rest of under 8), then by
+                    # memchr. By address: a step adds nothing up.
+                    var p2 = input + pos;
+                    var lim = p2 + 16;
+                    if (pos + 24 > input_len) { lim = input + input_len; }
+                    while (p2 < lim) {
+                        if (load8(p2) == first) { break; }
+                        p2 = p2 + 1;
                     }
+                    p2 = p2 - input;
+                    if (p2 == pos + 16) { p2 = _nfa_next(input, p2, input_len, first); }
                     if (p2 != pos) {
                         pos = p2;
                         # The dedup marks of this generation were made at the
@@ -1588,12 +1593,16 @@ fn _bre_bt_exec(nfa, input, input_len, from, anchored): i64 {
     var go = 1;
     while (go == 1) {
         if (first >= 0) {
-            var scan = 1;
-            while (scan == 1) {
-                if (i >= input_len) { scan = 0; }
-                elif (load8(input + i) == first) { scan = 0; }
-                else { i = i + 1; }
+            var q = input + i;                           # as in _bre_pike_exec
+            var lim = q + 16;
+            if (i + 24 > input_len) { lim = input + input_len; }
+            while (q < lim) {
+                if (load8(q) == first) { break; }
+                q = q + 1;
             }
+            q = q - input;
+            if (q == i + 16) { q = _nfa_next(input, q, input_len, first); }
+            i = q;
         }
         if (first >= 0 && i >= input_len) {
             go = 0;                                      # no `first` byte left
