@@ -18,6 +18,10 @@
 > literals, follows glibc's context rules for `^`, `$` and `*`, and
 > reports the leftmost-longest match. The ABI shape below is unchanged
 > apart from the additions ADR 0013 lists.
+>
+> **Update 2026-12-29 (1.2.6)** — two limits below are gone
+> ([ADR 0015](0015-gnu-anchors-in-re2-and-lifted-bre-limits.md)): a pattern may have more than nine groups (the first
+> nine capture), and a count may go to 32,767.
 
 ## Context
 

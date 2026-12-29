@@ -23,7 +23,8 @@
 # Flavor: POSIX BRE with the GNU extensions `grep -G` users write
 # (1.2.0, docs/adr/0013-bre-gnu-operators-backrefs-leftmost-longest.md):
 #   - `*`, `+`, `?`, `(`, `)`, `{`, `}`, `|` are literal characters.
-#   - `\(...\)` capturing groups (1..9), `\{n,m\}` and `*` quantifiers.
+#   - `\(...\)` groups, `\{n,m\}` and `*` quantifiers. The first nine groups
+#     capture; from the tenth on a group only groups (1.2.6, ADR 0015).
 #   - GNU operators: `\+` (one or more), `\?` (zero or one), `\|`
 #     (alternation); `\w` `\W` `\s` `\S` byte classes; `\b` `\B` `\<` `\>`
 #     word assertions; `` \` `` and `\'` start / end of subject.
@@ -131,6 +132,10 @@ var _bre_class_base = 0;
 var _bre_instr_n = 0;
 var _bre_class_n = 0;
 var _bre_capture_n = 0;
+# 1.2.6 — group nesting while parsing, and its ceiling, re2's (ADR 0014): from the tenth group on one emits nothing, so
+# BRE_MAX_INSTRS does not bound the parser's recursion. Deeper is BRE_E_TOO_LARGE.
+var _bre_nest = 0;
+var _BRE_MAX_NEST = 1000;
 var _bre_err = 0;
 var _bre_last_err = 0;
 # 1.2.0 — bit g set once group g's `\)` has been parsed: a backreference may
@@ -153,11 +158,11 @@ var _bre_m_cur = 0;
 var _bre_m_next = 0;
 var _bre_m_lastgen = 0;
 var _bre_m_gen = 0;
-# v1.0.9 — the split-list capacity must match the `n_max > 1000` ceiling this
-# engine advertises. It was 64, so every `{0,65}`..`{0,1000}` was rejected
-# TOO_LARGE despite passing that check. BRE_MAX_INSTRS remains the real
-# backstop: a repetition count that fits here can still exhaust the program.
-var BRE_MAX_QSPLITS = 1000;
+# 1.2.6 — the largest `\{n,m\}` count: glibc's RE_DUP_MAX. It was 1,000.
+var _BRE_DUP_MAX = 32767;
+# The split-list capacity: every entry is one instruction, so BRE_MAX_INSTRS is enough. (64 through 1.0.8 and 1,000
+# through 1.2.5, each with the ceiling on a count above.)
+var BRE_MAX_QSPLITS = 4096;
 var _bre_q_splits = 0;
 # v1.0.9 — process-lifetime matcher scratch (_bre_m_saves / _bre_m_msaves
 # below). These were alloc()'d fresh inside the matcher, which then ran once
@@ -529,13 +534,20 @@ fn _bre_space_class(): i64 {
 }
 
 # `\(` alt `\)`. _bre_pos is at the `\` of `\(`.
+# 1.2.6 — POSIX numbers nine groups for `\1`..`\9` and sets no limit on how many a pattern has. From the tenth `\(` on
+# a group only groups: no `\N` names it and group_start does not report it (ADR 0015). It was a syntax error.
 fn _bre_parse_group(): i64 {
     _bre_pos = _bre_pos + 2;
-    _bre_capture_n = _bre_capture_n + 1;
-    var capture_idx = _bre_capture_n;
-    if (capture_idx > 9) { _bre_err = BRE_E_SYNTAX; return 0; }
-    _bre_emit_save(capture_idx * 2);
+    var capture_idx = 0;
+    if (_bre_capture_n < 9) {
+        _bre_capture_n = _bre_capture_n + 1;
+        capture_idx = _bre_capture_n;
+        _bre_emit_save(capture_idx * 2);
+    }
+    _bre_nest = _bre_nest + 1;
+    if (_bre_nest > _BRE_MAX_NEST) { _bre_err = BRE_E_TOO_LARGE; return 0; }
     _bre_parse_alt();
+    _bre_nest = _bre_nest - 1;
     if (_bre_err != BRE_E_OK) { return 0; }
     # Expect `\)`
     if (_bre_pos + 1 >= _bre_pat_len) { _bre_err = BRE_E_SYNTAX; return 0; }
@@ -543,8 +555,10 @@ fn _bre_parse_group(): i64 {
         _bre_err = BRE_E_SYNTAX; return 0;
     }
     _bre_pos = _bre_pos + 2;
-    _bre_emit_save(capture_idx * 2 + 1);
-    _bre_closed = _bre_closed | (1 << capture_idx);
+    if (capture_idx > 0) {
+        _bre_emit_save(capture_idx * 2 + 1);
+        _bre_closed = _bre_closed | (1 << capture_idx);
+    }
     return 0;
 }
 
@@ -699,8 +713,8 @@ fn _bre_parse_primary(caret_ok, laststart): i64 {
 # lazy quantifiers; the GNU `\+` / `\?` go through _bre_apply_repeat.
 fn _bre_apply_star(atom_start): i64 {
     var atom_end = _bre_instr_n;
-    if (atom_end == atom_start) { _bre_err = BRE_E_SYNTAX; return 0; }
     _bre_pos = _bre_pos + 1;
+    if (atom_end == atom_start) { return 0; }        # as in _bre_apply_repeat
     # SPLIT body, exit ; body ; JMP back ; exit
     # v1.0.9 — the shift grows the program by one slot WITHOUT going through
     # _bre_emit_raw, so it bypasses that function's MAX_INSTRS ceiling. Without
@@ -744,10 +758,13 @@ fn _bre_apply_star_inline(body_start): i64 {
 # or n_min or more when open_ended is 1. `\{n,m\}` lands here, and since 1.2.0
 # so do `\+` (1, open) and `\?` (0..1).
 # v1.0.9 — repetitions are relocated copies of one compiled snapshot of the atom.
+# 1.2.6 — an atom that emitted nothing (`x\{0\}`, an empty group past the ninth) matches the empty string however often
+# it is repeated: `x\{0\}*` was a syntax error. The ceiling of a count is glibc's RE_DUP_MAX, and what binds in practice
+# is the program: BRE_MAX_INSTRS instructions, so `a\{4000\}` compiles and `a\{5000\}` is BRE_E_TOO_LARGE.
 fn _bre_apply_repeat(atom_start, n_min, n_max, open_ended): i64 {
-    if (_bre_instr_n == atom_start) { _bre_err = BRE_E_SYNTAX; return 0; }
     if (open_ended == 0 && n_max < n_min) { _bre_err = BRE_E_SYNTAX; return 0; }
-    if (n_max > 1000) { _bre_err = BRE_E_TOO_LARGE; return 0; }
+    if (n_min > _BRE_DUP_MAX || n_max > _BRE_DUP_MAX) { _bre_err = BRE_E_TOO_LARGE; return 0; }
+    if (_bre_instr_n == atom_start) { return 0; }
     var tmpl_n = _bre_tmpl_save(atom_start, _bre_instr_n);
     if (n_min == 0) {
         _bre_instr_n = atom_start;
@@ -844,7 +861,6 @@ fn _bre_read_count(): i64 {
 # Apply `\{n,m\}` / `\{n,\}` / `\{n\}` to the atom at [atom_start, _bre_instr_n).
 # _bre_pos is at the `\` of `\{`.
 fn _bre_apply_brace_q(atom_start): i64 {
-    if (_bre_instr_n == atom_start) { _bre_err = BRE_E_SYNTAX; return 0; }
     _bre_pos = _bre_pos + 2;
     var n_min = _bre_read_count();
     if (n_min < 0) {
@@ -1008,6 +1024,7 @@ fn niyama_bre_compile(pat): i64 {
     _bre_instr_n = 0;
     _bre_class_n = 0;
     _bre_capture_n = 0;
+    _bre_nest = 0;
     _bre_closed = 0;
     _bre_has_backref = 0;
     _bre_cls_word = 0 - 1;

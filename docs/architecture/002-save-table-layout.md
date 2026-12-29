@@ -58,3 +58,5 @@ either:
   same slots; named lookups go through a parallel name table that
   resolves to the same numeric slot.
 - v1.0 freeze — locks at 20.
+- v1.2.6 — a bre pattern may have more than nine groups. From the tenth on a
+  group emits no `SAVE` and has no slots (ADR 0015); the layout is the same.

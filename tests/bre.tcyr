@@ -67,6 +67,22 @@ fn t_grp(pat, input, n) {
     return gs * 1000 + niyama_bre_group_end(nfa, n);
 }
 
+# 1.2.6 — the code a compile of `d` nested groups around an a ends with.
+fn t_nest(d) {
+    var p = alloc(d * 4 + 2);
+    var i = 0;
+    while (i < d) {
+        store8(p + i * 2, 92);
+        store8(p + i * 2 + 1, 40);
+        store8(p + d * 2 + 1 + i * 2, 92);
+        store8(p + d * 2 + 2 + i * 2, 41);
+        i = i + 1;
+    }
+    store8(p + d * 2, 97);
+    store8(p + d * 4 + 1, 0);
+    return t_err(p);
+}
+
 # Run every test group; the exit code is the failure count.
 fn main() {
     alloc_init();
@@ -368,9 +384,33 @@ fn main() {
 
     # === Boundary tests (v0.9.0 — locks frozen MAX_* limits) =========
     test_group("bre-boundary");
-    # 10 capture groups → capture_idx == 10 > 9 cap → SYNTAX.
-    assert_eq(t_err("\\(a\\)\\(b\\)\\(c\\)\\(d\\)\\(e\\)\\(f\\)\\(g\\)\\(h\\)\\(i\\)\\(j\\)"),
-      BRE_E_SYNTAX, "10 groups exceeds capture_idx cap");
+    # 1.2.6 — a tenth group groups and is not reported (issue 2026-12-24 bre-group-and-repeat-limits). It was SYNTAX.
+    var g10 = niyama_bre_compile("\\(a\\)\\(b\\)\\(c\\)\\(d\\)\\(e\\)\\(f\\)\\(g\\)\\(h\\)\\(i\\)\\(j\\|k\\)*\\9");
+    assert_eq(niyama_bre_search(g10, "abcdefghijkji"), 0, "10 groups compile and match");
+    assert_eq(niyama_bre_group_end(g10, 0), 13, "... \\(j\\|k\\)* repeats as one");
+    assert_eq(niyama_bre_group_start(g10, 9), 8, "... group 9 is reported");
+    assert_eq(niyama_bre_group_start(g10, 10), 0 - 1, "... group 10 is not");
+    assert_eq(load64(g10 + BRE_OFF_CAPTURES), 9, "... and has no save slots: there are 20");
+    # Nesting is bounded, for such a group emits nothing (ADR 0014's ceiling, re2's).
+    assert_eq(t_nest(1000), BRE_E_OK, "1,000 nested groups compile");
+    assert_eq(t_nest(1001), BRE_E_TOO_LARGE, "1,001 do not");
+    assert_eq(t_nest(50000), BRE_E_TOO_LARGE, "nor do 50,000: no stack overflow");
+    var side = alloc(5006);
+    var si = 0;
+    while (si < 1001) { memcpy(side + si * 5, "\\(a\\)", 6); si = si + 1; }
+    assert_eq(t_err(side), BRE_E_OK, "1,001 side by side do: a closed group is not nesting");
+    test_group("bre-repeat-limits");
+    assert_eq(t_ext("a\\{1001\\}", "a"), 0 - 1, "1001 compiles");
+    assert_eq(t_err("a\\{4000\\}"), BRE_E_OK, "so does 4000");
+    assert_eq(t_err("a\\{5000\\}"), BRE_E_TOO_LARGE, "5000 is past the program's 4,096 instructions");
+    assert_eq(t_ext("a\\{0,2000\\}", "aaab"), 3, "0,2000");
+    assert_eq(t_err("x\\{0\\}\\{32767\\}"), BRE_E_OK, "RE_DUP_MAX, of nothing");
+    assert_eq(t_err("x\\{0\\}\\{32768\\}"), BRE_E_TOO_LARGE, "past it");
+    # A repetition of something repeated zero times is empty.
+    assert_eq(t_ext("x\\{0\\}*", "x"), 0, "x{0}* is empty");
+    assert_eq(t_ext("x\\{0\\}\\+\\?\\{3\\}*y", "y"), 1, "x{0} takes every quantifier");
+    assert_eq(t_err("x\\{0\\}\\{2,1\\}"), BRE_E_SYNTAX, "a bad count behind it is one still");
+    assert_eq(t_err("x\\{0\\}\\{"), BRE_E_SYNTAX, "... and an open one");
     # 9 groups → fits.
     assert_neq(niyama_bre_compile("\\(a\\)\\(b\\)\\(c\\)\\(d\\)\\(e\\)\\(f\\)\\(g\\)\\(h\\)\\(i\\)"),
       0, "9 groups compile (max valid)");
