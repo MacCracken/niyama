@@ -1,6 +1,10 @@
-# niyama `bre` charges its step budget for a backreference compare it does not make, so `\(.\{20,\}\)\1` gives up on a 3,000-byte line after 0.3 s
+# niyama `bre` charges its step budget for a backreference compare it does not make, so `\(.\{20,\}\)\1` gives up on a 3,000-byte line after 0.3 s — RESOLVED (niyama 1.2.6)
 
-**Status:** OPEN — verified 2026-12-24 against niyama 1.2.3, as folded into cyrius 6.7.24; and again 2026-12-29 on 1.2.5: the repro prints the same.
+**Status:** **RESOLVED** in niyama 1.2.6 (2026-12-29), with both halves of the proposed fix
+([ADR 0015](../../adr/0015-gnu-anchors-in-re2-and-lifted-bre-limits.md) § 3). The repro prints 589,956, 2,429,206
+and 9,857,706 steps. At 100,000,000 a 6,000-byte line is answered; the walk is quadratic, so a line past about 6,300 bytes
+still gives up (10,000 bytes need 249 million). Originally verified OPEN 2026-12-24 against niyama
+1.2.3, as folded into cyrius 6.7.24, and again 2026-12-29 on 1.2.5.
 **Placement:** unpinned — niyama backlog.
 **Discovered:** kriya 1.9.4, measuring which budget `grep` needs.
 **Severity:** Low: the answer is `BRE_E_STEP_LIMIT`, an error the caller can report, never a wrong match.
@@ -28,7 +32,7 @@ budget spent on ordinary steps lasts 2.3 to 3.6 s. GNU grep 3.12 answers those l
 Section `== the budget charges a compare that is not made` of the repro, from the repo root:
 
 ```sh
-cyrius build docs/development/issues/repros/2026-12-24-niyama-ere-word-anchors-and-budget.cyr /tmp/ny && /tmp/ny
+cyrius build docs/development/issues/archive/repros/2026-12-24-niyama-ere-word-anchors-and-budget.cyr /tmp/ny && /tmp/ny
 ```
 
 ## Proposed fix

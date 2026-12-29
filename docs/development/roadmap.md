@@ -7,7 +7,7 @@
 > consumers) in [`state.md`](state.md). **When an item ships, delete it
 > here**; its CHANGELOG entry is the record.
 >
-> Last swept: 2026-12-26, at v1.2.5.
+> Last swept: 2026-12-29, at v1.2.6.
 
 ## Where niyama is
 
@@ -21,7 +21,7 @@ each kind of change can land:
 | Change | Lands in | Rule |
 |---|---|---|
 | Bug fix, hardening, toolchain pin bump | **This repo** (v1.x patch) — then `dist/niyama.cyr`, then cyrius stdlib's next refold | No new entry points, error codes or opcodes; no behaviour change beyond the fix |
-| Additive surface or changed answers a consumer needs | **This repo** as a v1.x **minor**, with an ADR; cyrius re-vendors the fold byte-identical from the tag | Precedents: 1.1.0 (changed pcre answers, ADR 0012), 1.2.0 (bre/re2 surface, ADR 0013). New symbols at the next free slot; existing values immutable |
+| Additive surface or changed answers a consumer needs | **This repo** as a v1.x **minor**, with an ADR; cyrius re-vendors the fold byte-identical from the tag | Precedents: 1.1.0 (changed pcre answers, ADR 0012), 1.2.0 (bre/re2 surface, ADR 0013). A flag that changes nothing for who does not pass it, and patterns that were refused, went into a patch once: 1.2.6 (ADR 0015). New symbols at the next free slot; existing values immutable |
 | Additive surface growth with no niyama-side consumer | **cyrius stdlib's `lib/niyama.cyr`** | New symbols at the next free slot; existing values immutable (ADR 0010 § Post-fold) |
 | Anything additive-only cannot express | niyama **v2.0** — new namespace | Speculative; v1.x consumers unaffected |
 
@@ -87,7 +87,8 @@ amends ADR 0010 where needed.
    escaped byte as a literal: re2 `^/admin\z` matches `/adminz`, pcre
    `\x41` matches `x41`, vim `\a` is BEL. Refuse them per engine (each
    flavor's own escape set), and make a backslash inside a bre bracket
-   literal, as POSIX does (`[^\/]*`).
+   literal, as POSIX does (`[^\/]*`). Under `RE2_FLAG_GNU_ANCHORS` re2 knows
+   `\<` `\>` `` \` `` `\'` (1.2.6); without it they are among the refused.
 3. **Flavor bugs.**
    - vim:
      - very-magic toggles (`\+` `\?` `\=` literal, `<` `>` word bounds);
@@ -108,10 +109,11 @@ amends ADR 0010 where needed.
        previous iteration's capture until the group closes, so
        `(?:(a|b\1)x)+` over `axbax` is (0,5) there and (0,2) here; this needs
        its own design note.
-   - bre: `[[.a.]]` / `[[=a=]]`; a quantifier after `\{0\}`.
+   - bre: `[[.a.]]` / `[[=a=]]`.
 4. **Strictness.**
    - Refuse invalid class ranges (`[z-a]`, `[a-\d]`).
-   - Apply the 1,000 count ceiling to open-ended `{n,}`.
+   - Apply the 1,000 count ceiling to open-ended `{n,}` in re2, pcre and vim.
+     (bre's ceiling is 32,767 since 1.2.6, and holds for both.)
    - Accept vim's plain `}` closer, `\{}`, `\{,n}` and reversed counts.
    - Refuse a stacked vim quantifier (`a**`), as vim does.
 

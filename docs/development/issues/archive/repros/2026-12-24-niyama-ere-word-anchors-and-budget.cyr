@@ -2,7 +2,7 @@
 # Issues: 2026-12-24-niyama-re2-word-anchors-read-as-literals.md,
 #         2026-12-24-niyama-bre-budget-charges-compares-not-made.md
 # Measured against niyama 1.2.3 (the code cyrius 6.7.24 folds). From the niyama repo root:
-#   cyrius build docs/development/issues/repros/2026-12-24-niyama-ere-word-anchors-and-budget.cyr /tmp/ny && /tmp/ny
+#   cyrius build docs/development/issues/archive/repros/2026-12-24-niyama-ere-word-anchors-and-budget.cyr /tmp/ny && /tmp/ny
 include "lib/string.cyr"
 include "lib/fmt.cyr"
 include "lib/alloc.cyr"

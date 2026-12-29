@@ -1033,3 +1033,35 @@ The rarest byte is picked at compile time, so a compile costs more for each byte
 of niyama's own bench, bre's `.*foo.*bar` (9,152 → 9,472, +3.5 %) and vim's `foo\zsbar\zebaz` (+3.4 %) are the dearest;
 `needle`, which starts with its literal, takes what it took. `[a-z]* the end` takes 1.5 to 2.8 % more over the three engines,
 one literal of 16 bytes 2.6 to 4.5 %, four of them 5.2 to 6.5 %, and eleven literals of 1 to 11 bytes 7.0 % (bre).
+
+## v1.2.6 — the skip looks past anchors (instructions, 1.2.5 against 1.2.6)
+
+**Date**: 2026-12-29
+**Cyrius**: 6.8.6, both sides
+**Host**: x86_64 Linux
+
+`perf stat -e instructions:u`: one search a line over the 300,000 lines of § v1.2.1, less the same program without the
+searches. The counts found are the same on both sides.
+
+| Pattern | lines found | bre, millions | re2, millions |
+|---|--:|---|---|
+| `\<foo\>` (re2: `\bfoo\b`) | 0 | 10,832 → 1,574 (−85 %) | 11,900 → 1,594 (−87 %) |
+| `\<fixture\>` (re2: `\bfixture\b`, longest) | 300,000 | 7,024 → 2,740 (−61 %) | 7,615 → 2,848 (−63 %) |
+| `^fix` | 0 | 7,210 → 1,220 (−83 %) | 6,951 → 1,353 (−81 %) |
+| `^line` | 300,000 | 2,116 → 1,791 (−15 %) | 2,242 → 1,969 (−12 %) |
+| `foo` | 0 | 1,591 → 1,591 | |
+| `fixture` | 300,000 | 2,649 → 2,649 | 2,793 → 2,793 |
+| `line.*005` | 1,899 | 730 → 730 | |
+
+re2's `\<foo\>` under `RE2_FLAG_GNU_ANCHORS` takes 1,621. GNU grep 3.12 takes 57 for the same line count: it reads the
+file as one text.
+
+niyama's own harnesses, the whole program, median of three:
+
+| Harness | 1.2.5 → 1.2.6, millions |
+|---|---|
+| bre | 2,545.7 → 2,277.5 (−10.5 %) |
+| re2 | 4,751.2 → 4,752.3 (+0.02 %) |
+| pcre | 24,482.8 → 24,483.4 (0.00 %) |
+| fuzzy | 12,969.5 → 12,969.5 |
+| vim | 1,930.4 → 1,930.4 |

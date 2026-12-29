@@ -5,7 +5,9 @@ per ADR 0010 — Surface freeze.** Changes are additive only: new
 symbols at the next free slot, existing values immutable. v1.x
 patches cannot extend the surface; a v1.x minor can, with an ADR —
 1.2.0 added bre backreferences, bre step-limit controls and
-`niyama_re2_compile_opts` (ADR 0013).
+`niyama_re2_compile_opts` (ADR 0013). 1.2.6 is a patch and an exception: it
+added the flag bit `RE2_FLAG_GNU_ANCHORS` and accepts three kinds of BRE that
+were refused (ADR 0015).
 
 For *why* the API is shaped this way, see the per-engine ADRs
 (0002-0006) and ADR 0010. For implementation details (matcher
@@ -37,6 +39,9 @@ Syntax: `.` `[...]` `[[:class:]]` `*` `\{m,n\}` (`\{,n\}` too)
 branch (pattern start, after `\(`, after `\|`) and `$` at the end and
 before `\)` / `\|`; both are literals elsewhere. At the start of a branch
 and right after an anchor, `*` `\+` `\?` are literals. Quantifiers stack.
+A pattern may have any number of groups since 1.2.6. The first nine are
+captured; from the tenth `\(` on a group only groups: no `\N` names it, and
+`niyama_bre_group_start` answers `-1` for it.
 
 | Function | Returns | Notes |
 |----------|---------|-------|
@@ -59,12 +64,17 @@ the backreference matcher's budget or stack ran out; the match / search
 answers no match / `-1`, and a search does not try later starts).
 
 **Limits**: `BRE_MAX_INSTRS = 4096`, `BRE_MAX_CLASSES = 64`,
-`BRE_MAX_SAVES = 20` (10 groups × 2). Patterns at boundary error
+`BRE_MAX_SAVES = 20` (10 groups × 2). Since 1.2.6 groups nest at most
+1,000 deep and a `\{n,m\}` count goes to 32,767 (it was 1,000), both
+`BRE_E_TOO_LARGE` beyond; what binds first is the program, so `a\{4000\}`
+compiles and `a\{5000\}` does not. Patterns at boundary error
 with `BRE_E_TOO_LARGE` or `BRE_E_SYNTAX`. The backreference matcher's
 stack starts at 32 KB and grows to at most 2^24 words; it holds at most 2
 words per step, so under the default budget it stays under ~16 MB. Since
 1.2.1 a backreference compare costs one step plus one per 32 bytes it
-compares, so the budget bounds time as well as steps. The budget is per
+compares, so the budget bounds time as well as steps. (Through 1.2.5 the
+whole group was charged, also when it no longer fitted or differed at its
+first byte.) The budget is per
 call and every start offset of a search draws on it: a linear-time pattern
 such as `\([0-9]\)\1` runs out on a subject of a few hundred KB and answers
 -1 with `BRE_E_STEP_LIMIT`. Check `last_error()`, or raise the limit.
@@ -77,7 +87,7 @@ untrusted input (per ADR 0003).
 | Function | Returns | Notes |
 |----------|---------|-------|
 | `niyama_re2_compile(pat)` | nfa pointer or `0` | leftmost-first, as RE2 |
-| `niyama_re2_compile_opts(pat, flags)` | nfa pointer or `0` | **1.2.0** — `RE2_FLAG_LONGEST = 1`: leftmost-longest for every call on this NFA (Google RE2's `longest_match`) |
+| `niyama_re2_compile_opts(pat, flags)` | nfa pointer or `0` | **1.2.0** — the flags below, added up |
 | `niyama_re2_match(nfa, s)` | `0` / `1` | |
 | `niyama_re2_search(nfa, s)` | offset or `-1` | |
 | `niyama_re2_search_at(nfa, s, len, from)` | offset or `-1` | |
@@ -85,6 +95,16 @@ untrusted input (per ADR 0003).
 | `niyama_re2_group_end(nfa, n)` | offset or `-1` | |
 | `niyama_re2_group_by_name(nfa, name)` | group_idx or `-1` | for `(?<name>...)` / `(?P<name>...)` |
 | `niyama_re2_last_error()` | `RE2_E_*` | |
+
+**Flags** (of `niyama_re2_compile_opts`; they hold for every call on the NFA):
+- `RE2_FLAG_LONGEST = 1` (**1.2.0**): leftmost-longest, as Google RE2's
+  `longest_match`.
+- `RE2_FLAG_GNU_ANCHORS = 2` (**1.2.6**): `\<` and `\>` are the start and the
+  end of a word, `` \` `` and `\'` the start and the end of the subject, as in
+  GNU's ERE. Without it, as in `niyama_re2_compile`, each of the four is the
+  character behind the `\`: `\<foo` finds `<foo` and does not find `foo`.
+
+`grep -E` is both: `RE2_FLAG_LONGEST + RE2_FLAG_GNU_ANCHORS`.
 
 **Error codes**: `RE2_E_OK = 0`, `RE2_E_SYNTAX = 1`,
 `RE2_E_BACKREF_UNSUPPORTED = 2` (structural — guarantees linear time),
@@ -141,7 +161,8 @@ try later starts). Unreachable under the default step limit.
 default step limit it stays under ~24 MB. The 1.0.x depth limit of 256 is
 gone (ADR 0012). Since 1.2.1: groups nest at most 250 deep (PCRE2's
 default), deeper is `PCRE_E_TOO_LARGE`; counts no longer wrap; and a
-backreference compare costs one step plus one per 32 bytes compared.
+backreference compare costs one step plus one per 32 bytes compared (since
+1.2.6 no longer for the bytes behind the first that differs).
 Since 1.2.4 a conditional `(?(N)…)` counts as a group there.
 
 **Subroutines** (since 1.2.4): `(?P>NAME)` runs the named group's body once,
@@ -274,7 +295,8 @@ for the consumer-facing flavor-picking rubric.
 
 Per ADR 0010 § Post-freeze evolution model:
 
-- **niyama v1.x patches** — bug fixes only. No surface changes.
+- **niyama v1.x patches** — bug fixes only. No surface changes. (1.2.6 is
+  an exception, with an ADR: 0015.)
 - **Post-fold via cyrius stdlib** `lib/niyama.cyr` — additive
   extensions only. New error codes at next-available numeric slot,
   new opcodes at next index, new API as pure additions.

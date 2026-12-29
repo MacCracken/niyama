@@ -25,7 +25,7 @@ work, see [`docs/development/roadmap.md`](docs/development/roadmap.md).
 | Engine | API | Matcher | Use it for |
 |---|---|---|---|
 | **bre** | `niyama_bre_*` | Pike NFA, linear time; a step-limited backtracker for backreference patterns | `grep -G` / `sed` POSIX BRE with the GNU operators (`\+ \?`, alternation, `\w \s \b`, `\< \>`), backreferences, bracket classes; leftmost-longest |
-| **re2** | `niyama_re2_*` | Pike NFA, linear time | ERE on untrusted input — named captures, inline flags, `\p{…}`; leftmost-first, or leftmost-longest via `niyama_re2_compile_opts` |
+| **re2** | `niyama_re2_*` | Pike NFA, linear time | ERE on untrusted input — named captures, inline flags, `\p{…}`; leftmost-first, or leftmost-longest via `niyama_re2_compile_opts`, which can also give `\<` `\>` their GNU meaning (`grep -E`) |
 | **pcre** | `niyama_pcre_*` | Backtracking, step-limited | Backrefs, lookahead and fixed-width lookbehind, atomic groups, recursion, conditionals |
 | **fuzzy** | `niyama_fuzzy_*` | Levenshtein DP | Typo-tolerant matching — anchored, substring, or prefix |
 | **vim** | `niyama_vim_*` | Pike NFA, linear time | vim/cyim patterns — four magicness modes, `\zs` `\ze`, `\<` `\>` |

@@ -1,7 +1,7 @@
 # Repro for niyama's BRE limits, filed 2026-12-24 by kriya (coreutils-equivalent).
 # Issue: 2026-12-24-niyama-bre-group-and-repeat-limits.md
 # Measured against niyama 1.2.3 (the code cyrius 6.7.24 folds). From the niyama repo root:
-#   cyrius build docs/development/issues/repros/2026-12-24-niyama-bre-group-and-repeat-limits.cyr /tmp/ny && /tmp/ny
+#   cyrius build docs/development/issues/archive/repros/2026-12-24-niyama-bre-group-and-repeat-limits.cyr /tmp/ny && /tmp/ny
 include "lib/string.cyr"
 include "lib/fmt.cyr"
 include "lib/alloc.cyr"

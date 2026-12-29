@@ -1,6 +1,12 @@
-# niyama `re2` reads `\<` and `\>` as the characters `<` and `>`, so `grep -E '\<foo\>'` silently matches the wrong lines
+# niyama `re2` reads `\<` and `\>` as the characters `<` and `>`, so `grep -E '\<foo\>'` silently matches the wrong lines — RESOLVED (niyama 1.2.6)
 
-**Status:** OPEN — verified 2026-12-24 against niyama 1.2.3, as folded into cyrius 6.7.24; and again 2026-12-29 on 1.2.5: the repro prints the same.
+**Status:** **RESOLVED** in niyama 1.2.6 (2026-12-29), with proposed fix 1
+([ADR 0015](../../adr/0015-gnu-anchors-in-re2-and-lifted-bre-limits.md) § 1). **The caller has to pass the flag:**
+`niyama_re2_compile_opts(pat, RE2_FLAG_GNU_ANCHORS)`, and for `grep -E` `RE2_FLAG_LONGEST + RE2_FLAG_GNU_ANCHORS`. The
+repro passes no flag, so it prints what it did; the four lines below, with the flag, are rows of
+`re2-gnu-anchors` in `tests/re2.tcyr`. Proposed fix 2, refusing the four without the flag, stays 1.3.0's item 2 in the
+roadmap. Originally verified OPEN 2026-12-24 against niyama
+1.2.3, as folded into cyrius 6.7.24, and again 2026-12-29 on 1.2.5.
 **Placement:** unpinned. It touches 1.3.0 item 2 ("reject unsupported escapes"), which would change the answer to an error; see below.
 **Discovered:** kriya 1.9.4, by a differential run of `kriya grep` against GNU grep 3.12 (`scripts/difffuzz-grep.py` in kriya).
 **Severity:** High: a silent wrong answer, not an error. The BRE side of the same gap was fixed in 1.2.0 (ADR 0013).
@@ -25,7 +31,7 @@ kriya compiles `grep -E` and `find -regextype posix-extended` with this engine. 
 Section `== ERE word anchors` of the repro, from the repo root:
 
 ```sh
-cyrius build docs/development/issues/repros/2026-12-24-niyama-ere-word-anchors-and-budget.cyr /tmp/ny && /tmp/ny
+cyrius build docs/development/issues/archive/repros/2026-12-24-niyama-ere-word-anchors-and-budget.cyr /tmp/ny && /tmp/ny
 ```
 
 ## Proposed fix
