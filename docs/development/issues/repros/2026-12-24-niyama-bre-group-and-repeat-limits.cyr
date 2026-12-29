@@ -1,0 +1,36 @@
+# Repro for niyama's BRE limits, filed 2026-12-24 by kriya (coreutils-equivalent).
+# Issue: 2026-12-24-niyama-bre-group-and-repeat-limits.md
+# Measured against niyama 1.2.3 (the code cyrius 6.7.24 folds). From the niyama repo root:
+#   cyrius build docs/development/issues/repros/2026-12-24-niyama-bre-group-and-repeat-limits.cyr /tmp/ny && /tmp/ny
+include "lib/string.cyr"
+include "lib/fmt.cyr"
+include "lib/alloc.cyr"
+include "lib/io.cyr"
+include "lib/str.cyr"
+include "lib/syscalls.cyr"
+include "dist/niyama.cyr"
+
+fn say(s): i64 { print(s, strlen(s)); return 0; }
+
+fn try(pat, text): i64 {
+    var h = niyama_bre_compile(pat);
+    say("bre '"); say(pat); say("' on '"); say(text); say("': ");
+    if (h == 0) { say("refused\n"); return 0; }
+    if (niyama_bre_search(h, text) < 0) { say("no match\n"); return 0; }
+    say("match\n");
+    return 0;
+}
+
+fn main(): i64 {
+    alloc_init();
+    try("\\(a\\)*\\(b\\)*\\(c\\)*\\(d\\)*\\(e\\)*\\(f\\)*\\(g\\)*\\(h\\)*\\(i\\)*", "abcdefghi");
+    try("\\(a\\)*\\(b\\)*\\(c\\)*\\(d\\)*\\(e\\)*\\(f\\)*\\(g\\)*\\(h\\)*\\(i\\)*\\(j\\)*", "abcdefghij");
+    try("a\\{1000\\}", "a");
+    try("a\\{1001\\}", "a");
+    try("x\\{0\\}", "x");
+    try("x\\{0\\}*", "x");
+    return 0;
+}
+
+var r = main();
+sys_exit_group(r);
