@@ -11,6 +11,10 @@
 > ADR adds `niyama_re2_compile_opts(pat, flags)` with
 > `RE2_FLAG_LONGEST` (leftmost-longest, Google RE2's `longest_match`) and
 > `RE2_E_INVALID_FLAGS = 9`; the default stays leftmost-first.
+>
+> **Update 2026-12-29 (1.2.6)** — `RE2_FLAG_GNU_ANCHORS` gives `\<`, `\>`, `` \` `` and `\'` GNU's meaning
+> ([ADR 0015](0015-gnu-anchors-in-re2-and-lifted-bre-limits.md)). RE2's syntax has none of the four; the default stays
+> RE2's.
 
 ## Context
 

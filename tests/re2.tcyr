@@ -476,12 +476,47 @@ fn main() {
     assert_eq(niyama_re2_group_end(lo, 0), 4, "... and longest too");
     # Flags.
     assert_neq(niyama_re2_compile_opts("a", 0), 0, "flags 0 is compile");
-    assert_eq(niyama_re2_compile_opts("a", 2), 0, "unknown flag bit rejected");
+    assert_eq(niyama_re2_compile_opts("a", 4), 0, "unknown flag bit rejected");
     assert_eq(niyama_re2_last_error(), RE2_E_INVALID_FLAGS, "... as RE2_E_INVALID_FLAGS");
     assert_eq(niyama_re2_compile_opts("a", 0 - 1), 0, "negative flags rejected");
     assert_eq(niyama_re2_compile_opts("a(", RE2_FLAG_LONGEST), 0, "a syntax error under flags");
     assert_eq(niyama_re2_last_error(), RE2_E_SYNTAX, "... reports the compile error");
     assert_eq(niyama_re2_compile_opts("(a)\\1", RE2_FLAG_LONGEST), 0, "longest still rejects backrefs");
+
+    # === 1.2.6 — GNU's four anchors as an option (issue 2026-12-24 re2-word-anchors)
+    test_group("re2-gnu-anchors");
+    var gn = RE2_FLAG_GNU_ANCHORS;
+    # Without the flag RE2's syntax stands: the escaped byte.
+    assert_eq(t_ext("\\<foo", 0, "a <foo"), 2006, "no flag: \\< is a <");
+    assert_eq(t_ext("\\<foo", RE2_FLAG_LONGEST, "a foo"), 0 - 1, "... with LONGEST alone too");
+    # The filing's four lines: GNU grep -E prints all of them.
+    assert_eq(t_ext("\\<foo", gn, "a foo"), 2005, "\\<foo in a foo");
+    assert_eq(t_ext("\\<foo", gn, "a <foo"), 3006, "\\<foo in a <foo");
+    assert_eq(t_ext("\\<foo", gn, "foo b"), 3, "\\<foo in foo b");
+    assert_eq(t_ext("foo\\>", gn, "foo> b"), 3, "foo\\> in foo> b");
+    # A word STARTS or ENDS here: \b is either.
+    assert_eq(t_ext("\\<foo", gn, "xfoo"), 0 - 1, "\\< not inside a word");
+    assert_eq(t_ext("foo\\>", gn, "foox"), 0 - 1, "\\> not inside a word");
+    assert_eq(t_ext("o\\<", gn, "foo b"), 0 - 1, "\\< not where a word ends");
+    assert_eq(t_ext("\\>b", gn, "a b"), 0 - 1, "\\> not where a word starts");
+    assert_eq(t_ext("o\\b", gn, "foo b"), 2003, "\\b is as before");
+    assert_eq(t_ext("\\<", gn, " -"), 0 - 1, "\\< in a line with no word");
+    assert_eq(t_ext("\\>", gn, "ab"), 2002, "\\> at the end of the subject");
+    # `` \` `` and \' are the subject's ends, under (?m) too.
+    assert_eq(t_ext("\\`b", gn, "b"), 1, "\\` at the start");
+    assert_eq(t_ext("(?m)\\`b", gn, "a\nb"), 0 - 1, "... not behind a newline under (?m)");
+    assert_eq(t_ext("(?m)a\\'", gn, "a\nb"), 0 - 1, "\\' not before a newline under (?m)");
+    assert_eq(t_ext("b\\'", gn, "ab"), 1002, "\\' at the end");
+    # Both flags; a quantifier, a group and a bracket.
+    assert_eq(t_ext("\\<a|\\<ab\\>", gn + RE2_FLAG_LONGEST, "x ab"), 2004, "with LONGEST");
+    assert_eq(t_ext("(\\<|-)b+", gn, "a-b b"), 1003, "in a group");
+    assert_eq(t_ext("\\<*foo", gn, "xfoo"), 1004, "\\<* is optional, as in GNU grep");
+    assert_eq(t_ext("[\\<]foo", gn, "a <foo"), 2006, "in a bracket it is a <");
+    # search_at sees the byte before `from`.
+    var gs = niyama_re2_compile_opts("\\<foo", gn);
+    assert_eq(niyama_re2_search_at(gs, "xfoo foo", 8, 1), 5, "\\< at from looks behind it");
+    # The option is the compile's own.
+    assert_eq(t_ext("\\<foo", 0, "a <foo"), 2006, "and the next compile is without it");
 
     # === 1.2.0 — one pass per search (issue 2026-11-03 search-quadratic) ==
     test_group("re2-single-pass-search");

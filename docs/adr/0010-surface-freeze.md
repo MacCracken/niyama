@@ -1,8 +1,12 @@
 # 0010 — Surface freeze for v1.0
 
-**Status**: Accepted (amended by [ADR 0012](0012-pcre-explicit-backtrack-stack.md), 1.1.0, and [ADR 0013](0013-bre-gnu-operators-backrefs-leftmost-longest.md), 1.2.0)
+**Status**: Accepted (amended by [ADR 0012](0012-pcre-explicit-backtrack-stack.md), 1.1.0, [ADR 0013](0013-bre-gnu-operators-backrefs-leftmost-longest.md), 1.2.0, and [ADR 0015](0015-gnu-anchors-in-re2-and-lifted-bre-limits.md), 1.2.6)
 **Date**: 2026-05-05
 
+> **Update 2026-12-29 (1.2.6)** — ADR 0015 adds one flag bit, `RE2_FLAG_GNU_ANCHORS = 2`, and lifts three refusals in
+> bre, in a **patch**: without the flag no pattern that compiled gets another answer. The limits table below names what
+> moved. No entry point, error code or opcode is new.
+>
 > **Update 2026-12-05 (1.2.1)** — a patch: no surface change. The vim opcode
 > list below is corrected to 0–16 (15 and 16 date from v1.0.9). ADR 0014
 > records the hardening, which changes no answer; the answer-changing review
@@ -66,7 +70,7 @@ niyama_bre_last_step_count()          → step_count     (1.2.0, ADR 0013)
 
 ```
 niyama_re2_compile(pat)               → nfa | 0
-niyama_re2_compile_opts(pat, flags)   → nfa | 0        (1.2.0, ADR 0013)
+niyama_re2_compile_opts(pat, flags)   → nfa | 0        (1.2.0, ADR 0013; flag 2: 1.2.6, ADR 0015)
 niyama_re2_match(nfa, s)              → 0 | 1
 niyama_re2_search(nfa, s)             → offset | -1
 niyama_re2_search_at(nfa, s, len, from) → offset | -1
@@ -176,6 +180,8 @@ diagnostics) sees unchanged numbers.
 | `MAX_INSTRS` | 4096 | bre, re2, pcre, vim |
 | `MAX_CLASSES` | 64 | bre, re2, pcre, vim |
 | `MAX_SAVES` | 20 (= 10 groups × 2) | bre, re2, pcre, vim |
+| groups in a pattern | 9; more is `*_E_SYNTAX` | re2, pcre, vim; bre until 1.2.5. Since 1.2.6 bre takes more, and those past the ninth are not captured (ADR 0015) |
+| `{n,m}` count (an open `{n,}` is checked in bre alone) | 1,000 | re2, pcre, vim; bre until 1.2.5, 32,767 since (ADR 0015; `BRE_MAX_QSPLITS` 1,000 → 4,096) |
 | `MAX_NAMES` | 9 | re2, pcre |
 | `NAME_SLOT_SIZE` | 40 (32-byte NUL-padded name + 8-byte group_idx) | re2, pcre |
 | `NAME_MAX_LEN` | 31 (excluding NUL terminator) | re2, pcre |

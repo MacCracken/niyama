@@ -19,7 +19,8 @@
 #
 # Public API (mirrors niyama_bre_* per ADR 0002):
 #   niyama_re2_compile(pat)       -> opaque NFA pointer or 0 on error
-#   niyama_re2_compile_opts(pat, flags) -> same, with RE2_FLAG_* (1.2.0)
+#   niyama_re2_compile_opts(pat, flags) -> same, with RE2_FLAG_* (1.2.0:
+#                                    LONGEST; 1.2.6: GNU_ANCHORS)
 #   niyama_re2_match(nfa, s)      -> 1 if anchored match, else 0
 #   niyama_re2_search(nfa, s)     -> first match offset, or -1
 #   niyama_re2_search_at(...)     -> first match offset starting at `from`
@@ -123,6 +124,9 @@ var RE2_E_INVALID_FLAGS         = 9;  # 1.2.0: compile_opts flag bit unknown
 
 # 1.2.0 — niyama_re2_compile_opts flags.
 var RE2_FLAG_LONGEST = 1;   # leftmost-longest instead of leftmost-first
+# 1.2.6 — GNU's four anchors, which RE2's syntax does not have: `\<` a word starts here, `\>` one ends here, `` \` ``
+# the subject starts, `\'` it ends (ADR 0015). Without the flag each is the byte behind the `\`.
+var RE2_FLAG_GNU_ANCHORS = 2;
 
 # === Compile-time globals ============================================
 
@@ -149,6 +153,7 @@ var _re2_last_err = 0;
 var _re2_flag_i = 0;
 var _re2_flag_m = 0;
 var _re2_flag_s = 0;
+var _re2_gnu = 0;        # 1.2.6 — this compile has RE2_FLAG_GNU_ANCHORS
 
 # Process-lifetime scratch (lazy-init).
 var _re2_m_init = 0;
@@ -857,6 +862,15 @@ fn _re2_parse_primary(): i64 {
             _re2_pos = _uprops_match_end_pos;
             _re2_emit_uprop(neg_p, mask);
         }
+        elif (_re2_gnu != 0 && (e == 60 || e == 62 || e == 96 || e == 39)) {
+            # 1.2.6 — `\<` and `\>` are a BOUNDARY whose operand says on which side the word is: 1 it starts here, 2 it
+            # ends here. `` \` `` and `\'` are `^` and `$` without (?m).
+            _re2_pos = _re2_pos + 2;
+            if (e == 60)      { _re2_emit_op(RE2_OP_BOUNDARY | (1 << 8)); }
+            elif (e == 62)    { _re2_emit_op(RE2_OP_BOUNDARY | (2 << 8)); }
+            elif (e == 96)    { _re2_emit_op(RE2_OP_BOS); }
+            else              { _re2_emit_op(RE2_OP_EOS); }
+        }
         else {
             var lc = _re2_lit_byte();
             if (_re2_err == RE2_E_OK) { _re2_emit_char(lc); }
@@ -1142,6 +1156,11 @@ fn _re2_parse_alt(): i64 {
 # Compile a NUL-terminated RE2-flavor pattern (leftmost-first). Returns an
 # opaque NFA pointer, or 0 with the code in niyama_re2_last_error().
 fn niyama_re2_compile(pat): i64 {
+    return _re2_compile(pat, 0);
+}
+
+# 1.2.6 — the one compile behind niyama_re2_compile and _compile_opts. `flags` holds known bits only.
+fn _re2_compile(pat, flags): i64 {
     _re2_lazy_init();
     # 1.2.0 — a failed lazy init used to be overwritten by the
     # `_re2_err = RE2_E_OK` below, and the compile then ran on null scratch.
@@ -1184,6 +1203,7 @@ fn niyama_re2_compile(pat): i64 {
     _re2_flag_i = 0;
     _re2_flag_m = 0;
     _re2_flag_s = 0;
+    _re2_gnu = flags & RE2_FLAG_GNU_ANCHORS;
     _re2_err = RE2_E_OK;
     _re2_emit_save(0);
     _re2_parse_alt();
@@ -1202,7 +1222,7 @@ fn niyama_re2_compile(pat): i64 {
     store64(nfa + RE2_OFF_CLASS_COUNT, _re2_class_n);
     store64(nfa + RE2_OFF_CAPTURES,    _re2_capture_n);
     store64(nfa + RE2_OFF_NAME_COUNT,  _re2_name_n);
-    store64(nfa + RE2_OFF_FLAGS,       0);
+    store64(nfa + RE2_OFF_FLAGS,       flags);
     _nfa_find_lits(nfa + RE2_NFA_HEADER_SIZE, _re2_instr_n);
     var names_len = RE2_MAX_NAMES * RE2_NAME_SLOT_SIZE;
     var out = _nfa_publish(nfa, RE2_NFA_HEADER_SIZE, _re2_instr_n, _re2_class_n, names_len,
@@ -1214,15 +1234,13 @@ fn niyama_re2_compile(pat): i64 {
 
 # 1.2.0 — compile with RE2_FLAG_* options. RE2_FLAG_LONGEST selects
 # leftmost-longest matching (Google RE2's `longest_match`; POSIX ERE's rule)
-# for every match and search on the returned NFA. An unknown flag bit is
-# RE2_E_INVALID_FLAGS, not ignored. Flags 0 is niyama_re2_compile.
+# for every match and search on the returned NFA. 1.2.6 — RE2_FLAG_GNU_ANCHORS
+# makes `\<`, `\>`, `` \` `` and `\'` anchors, as GNU's ERE has them. An unknown
+# flag bit is RE2_E_INVALID_FLAGS, not ignored. Flags 0 is niyama_re2_compile.
 fn niyama_re2_compile_opts(pat, flags): i64 {
     if (flags < 0) { _re2_last_err = RE2_E_INVALID_FLAGS; return 0; }
-    if (flags > RE2_FLAG_LONGEST) { _re2_last_err = RE2_E_INVALID_FLAGS; return 0; }
-    var nfa = niyama_re2_compile(pat);
-    if (nfa == 0) { return 0; }
-    store64(nfa + RE2_OFF_FLAGS, flags);
-    return nfa;
+    if (flags > RE2_FLAG_LONGEST + RE2_FLAG_GNU_ANCHORS) { _re2_last_err = RE2_E_INVALID_FLAGS; return 0; }
+    return _re2_compile(pat, flags);
 }
 
 # The RE2_E_* code from the most recent compile.
@@ -1319,7 +1337,11 @@ fn _re2_add_thread(list_base, pc, input, input_len, pos, saves, instrs): i64 {
     }
     elif (op == RE2_OP_BOUNDARY) {
         if (_re2_is_boundary(input, input_len, pos) == 1) {
-            _re2_add_thread(list_base, pc + 1, input, input_len, pos, saves, instrs);
+            # 1.2.6 — the operand: 0 `\b`, 1 `\<` (the word is at pos), 2 `\>` (it is before it).
+            var side = (w0 >> 8) & 0xFF;
+            if (side == 0 || side == 2 - _re2_at_word_char(input, input_len, pos)) {
+                _re2_add_thread(list_base, pc + 1, input, input_len, pos, saves, instrs);
+            }
         }
     }
     elif (op == RE2_OP_NBOUNDARY) {
