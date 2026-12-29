@@ -37,6 +37,9 @@ to a 1.3.0 minor, by the user's decision (audit § Deferred to 1.3.0).
 **1. A budget bounds time, not just steps.**
 - A backreference compare costs one step plus one per 32 bytes compared, and
   is checked before it runs. A byte compare is about 1/30 of a dispatched step.
+  (1.2.6: it is charged and checked after it, for the bytes that were equal;
+  the whole group was charged even when the compare stopped at its first byte.
+  ADR 0015.)
 - pcre keeps a per-group register: the bt index of the innermost open RECURSE
   MARK. Each RECURSE MARK saves the value it replaced in its tag word (bits
   40..63, 0 for none), and both pop paths restore it, the way the tag already
@@ -49,7 +52,8 @@ Go's limit) and pcre 250 (PCRE2's default). Deeper is `*_E_TOO_LARGE`, an
 existing code. At about 450 and 590 bytes of stack per level, both fit well
 inside a cyrius thread's 2 MiB stack. bre and vim nest only capturing groups,
 at most 9. (1.2.4: pcre's conditionals `(?(N)…)` are parsed on a path of their
-own and were not counted; they are now.)
+own and were not counted; they are now. 1.2.6: bre takes more than nine groups
+and has re2's ceiling, ADR 0015.)
 
 **3. A compile builds in scratch and publishes a right-sized copy.**
 - Each engine compiles into one process-lifetime scratch NFA. On success the

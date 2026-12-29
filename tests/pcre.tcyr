@@ -804,6 +804,20 @@ fn main() {
     store8(bs + 60000, 0);
     assert_eq(niyama_pcre_search(niyama_pcre_compile("(a*)\\1b"), bs), 0 - 1, "(a*)\\1b over 60k a gives up");
     assert(niyama_pcre_last_step_count() > 1000000, "... on the step limit");
+    # 1.2.6 — the charge is for the bytes the compare read. Behind 640 'a', a b costs what the end of the subject
+    # does, and 639 more 'a' and a b cost the 19 steps of the 639 bytes that are equal. It was 20 for both.
+    var ch = niyama_pcre_compile("(a{640})\\1");
+    store8(bs + 640, 0);
+    assert_eq(niyama_pcre_match(ch, bs), 0, "nothing behind the group");
+    var chn = niyama_pcre_last_step_count();
+    store8(bs + 640, 98);
+    assert_eq(niyama_pcre_match(ch, bs), 0, "a b at the compare's first byte");
+    assert_eq(niyama_pcre_last_step_count(), chn, "... costs nothing more");
+    store8(bs + 640, 97);
+    store8(bs + 1279, 98);
+    assert_eq(niyama_pcre_match(ch, bs), 0, "a b at its last byte");
+    assert_eq(niyama_pcre_last_step_count(), chn + 19, "... costs what was read");
+    store8(bs + 1279, 97);
     # The recursion-loop check is O(1): it walked the open-group chain on
     # every recursion (O(depth) a step, 1.9 s at 30,000).
     var rs = alloc(30002);

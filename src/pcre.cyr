@@ -2423,17 +2423,16 @@ fn _pcre_match_run(instrs, instr_count, class_base, input, input_len, start_pos,
                         # 1.2.1 — the compare costs a step per 32 bytes on top
                         # of this step's 1. As one step it let `(a*)\1b` over
                         # 200 KB run 11.9 s inside the 1M limit (PCRE2 counts
-                        # it and stops at once).
-                        _pcre_step_count = _pcre_step_count + (glen >> 5);
-                        if (_pcre_step_count > _pcre_step_limit) { return 0 - 1; }
+                        # it and stops at once). 1.2.6 — for the bytes it read,
+                        # as in bre: one that differs at its first byte was
+                        # charged for the whole group.
                         var br_k = 0;
                         while (br_k < glen) {
-                            if (load8(input + pos + br_k) != load8(input + gs + br_k)) {
-                                fail = 1;
-                                br_k = glen;
-                            }
-                            else { br_k = br_k + 1; }
+                            if (load8(input + pos + br_k) != load8(input + gs + br_k)) { fail = 1; break; }
+                            br_k = br_k + 1;
                         }
+                        _pcre_step_count = _pcre_step_count + (br_k >> 5);
+                        if (_pcre_step_count > _pcre_step_limit) { return 0 - 1; }
                         if (fail == 0) {
                             pos = pos + glen;
                             pc = pc + 1;

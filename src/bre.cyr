@@ -1443,14 +1443,14 @@ fn _bre_is_loop_head(instrs, pc, b): i64 {
     return 0;
 }
 
-# 1 when the n bytes at a and b are equal (a backreference's comparison).
-fn _bre_bytes_eq(a, b, n): i64 {
+# How many of the n bytes at a and b are equal before the first that is not (a backreference's comparison).
+fn _bre_same_len(a, b, n): i64 {
     var i = 0;
     while (i < n) {
-        if (load8(a + i) != load8(b + i)) { return 0; }
+        if (load8(a + i) != load8(b + i)) { return i; }
         i = i + 1;
     }
-    return 1;
+    return n;
 }
 
 # The longest match of the program anchored at `start`. Returns its end, with
@@ -1541,14 +1541,18 @@ fn _bre_bt_run(instrs, class_base, input, input_len, start): i64 {
             if (gs >= 0) {
                 if (ge >= gs) {
                     var gl = ge - gs;
-                    # 1.2.1 — the compare costs a step per 32 bytes on top of
-                    # this step's 1. As one step it let `\(a*\)b.*\1c` over
-                    # 240 KB run 10.5 s inside a 1M budget: the budget bounded
-                    # steps, not time. A byte compare is ~1/30 of a step.
-                    _bre_step_count = _bre_step_count + (gl >> 5);
-                    if (_bre_step_count > _bre_step_limit) { _bre_bt_gaveup = 1; return 0 - 1; }
                     if (pos + gl <= input_len) {
-                        if (_bre_bytes_eq(input + gs, input + pos, gl) == 1) {
+                        # 1.2.1 — the compare costs a step per 32 bytes on top of
+                        # this step's 1. As one step it let `\(a*\)b.*\1c` over
+                        # 240 KB run 10.5 s inside a 1M budget: the budget bounded
+                        # steps, not time. A byte compare is ~1/30 of a step.
+                        # 1.2.6 — for the bytes it read: a group that no longer
+                        # fits was charged whole, and so was one that differs at
+                        # its first byte, so `\(.\{20,\}\)\1` gave up at 500.
+                        var same = _bre_same_len(input + gs, input + pos, gl);
+                        _bre_step_count = _bre_step_count + (same >> 5);
+                        if (_bre_step_count > _bre_step_limit) { _bre_bt_gaveup = 1; return 0 - 1; }
+                        if (same == gl) {
                             pos = pos + gl;
                             pc = pc + 1;
                             fail = 0;
