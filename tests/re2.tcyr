@@ -528,6 +528,9 @@ fn main() {
     assert_eq(niyama_re2_search(niyama_re2_compile("(?m)^b"), "ab\nb"), 3, "(?m)^ after a newline");
     assert_eq(niyama_re2_search(niyama_re2_compile("\\bb"), "ab b"), 3, "\\b sees the byte before a seed");
     assert_eq(niyama_re2_search(niyama_re2_compile("é"), "aé"), 1, "UTF-8 literal search");
+    # 1.2.6 — the skip to the first byte looks past assertions.
+    assert_eq(niyama_re2_search(niyama_re2_compile("\\bb"), "ab bb"), 3, "a b inside a word is passed over");
+    assert_eq(niyama_re2_search(niyama_re2_compile("\\Bb"), "b abb"), 3, "\\B, the first b that can start it");
     # A match no longer starts inside a UTF-8 sequence. A lone continuation
     # byte in a pattern is U+FFFD; 1.1.0's per-byte loop found it at offset 1
     # of "é" (C3 A9), inside the codepoint.

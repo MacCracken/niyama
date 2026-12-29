@@ -1367,6 +1367,8 @@ fn _re2_add_thread(list_base, pc, input, input_len, pos, saves, instrs): i64 {
 # program is SAVEs and then a CHAR below 128, a search with no live thread can
 # skip straight to the next occurrence of that byte. An ASCII byte is never
 # inside a UTF-8 sequence, so the skip lands where a codepoint step would.
+# 1.2.6 — past assertions too (`\bfoo`, `^foo`), as in bre. CHAR_CI stands
+# among their opcodes and is not one.
 fn _re2_first_byte(nfa, instrs): i64 {
     var n = load64(nfa + RE2_OFF_INSTR_COUNT);
     var pc = 0;
@@ -1378,7 +1380,7 @@ fn _re2_first_byte(nfa, instrs): i64 {
             if (c < 128) { return c; }
             return 0 - 1;
         }
-        if (op != RE2_OP_SAVE) { return 0 - 1; }
+        if (op != RE2_OP_SAVE && (op < RE2_OP_BOL || op > RE2_OP_EOS || op == RE2_OP_CHAR_CI)) { return 0 - 1; }
         pc = pc + 1;
     }
     return 0 - 1;

@@ -569,6 +569,12 @@ fn main() {
     assert_eq(niyama_bre_group_end(qm, 0), 20000, "... longest: to the end");
     var qb = niyama_bre_compile("b");
     assert_eq(niyama_bre_search(qb, qs), 0 - 1, "literal prefilter over 20k a");
+    # 1.2.6 — the skip to the first byte looks past assertions. The backreference matcher counts what it starts:
+    # it tried 20,000 places here, and no b is there to start at.
+    assert_eq(t_search("\\<\\(b\\)\\1", qs), 0 - 1, "\\< and a b that is not there");
+    assert_eq(niyama_bre_last_step_count(), 0, "... no place is tried");
+    assert_eq(t_ext("\\<\\(b\\)\\1", "abb bb"), 4006, "a b that no word starts with is passed over");
+    assert_eq(t_ext("a\\|\\<b", "xab"), 1002, "a branch has no one first byte");
 
     test_group("brace-count-saturation");
     # 2^63 wrapped negative and compiled as a single `a` through 1.1.0.
