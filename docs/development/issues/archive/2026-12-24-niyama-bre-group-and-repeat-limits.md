@@ -1,7 +1,7 @@
 # niyama `bre` refuses a tenth group, a repeat above 1,000 and `x\{0\}*`, which POSIX and GNU take — RESOLVED (niyama 1.2.6)
 
 **Status:** **RESOLVED** in niyama 1.2.6 (2026-12-29), all three
-([ADR 0015](../../adr/0015-gnu-anchors-in-re2-and-lifted-bre-limits.md) § 2): a group past the ninth only groups,
+([ADR 0015](../../../adr/0015-gnu-anchors-in-re2-and-lifted-bre-limits.md) § 2): a group past the ninth only groups,
 the ceiling of a count is glibc's 32,767, and `x\{0\}*` is empty. What is left of the second: a program has 4,096
 instructions, so `a\{4000\}` compiles and `a\{5000\}` is `BRE_E_TOO_LARGE`. Originally verified OPEN 2026-12-24 against niyama
 1.2.3, as folded into cyrius 6.7.24, and again 2026-12-29 on 1.2.5.

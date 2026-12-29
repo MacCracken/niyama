@@ -1,7 +1,7 @@
 # niyama `re2` reads `\<` and `\>` as the characters `<` and `>`, so `grep -E '\<foo\>'` silently matches the wrong lines — RESOLVED (niyama 1.2.6)
 
 **Status:** **RESOLVED** in niyama 1.2.6 (2026-12-29), with proposed fix 1
-([ADR 0015](../../adr/0015-gnu-anchors-in-re2-and-lifted-bre-limits.md) § 1). **The caller has to pass the flag:**
+([ADR 0015](../../../adr/0015-gnu-anchors-in-re2-and-lifted-bre-limits.md) § 1). **The caller has to pass the flag:**
 `niyama_re2_compile_opts(pat, RE2_FLAG_GNU_ANCHORS)`, and for `grep -E` `RE2_FLAG_LONGEST + RE2_FLAG_GNU_ANCHORS`. The
 repro passes no flag, so it prints what it did; the four lines below, with the flag, are rows of
 `re2-gnu-anchors` in `tests/re2.tcyr`. Proposed fix 2, refusing the four without the flag, stays 1.3.0's item 2 in the

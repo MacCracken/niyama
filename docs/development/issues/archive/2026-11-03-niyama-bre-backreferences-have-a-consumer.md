@@ -1,7 +1,7 @@
 # niyama `bre` backreferences: ADR 0009 closed them for want of a consumer — kriya's POSIX `grep` is one — RESOLVED (niyama 1.2.0)
 
 **Status:** ✅ **RESOLVED** in niyama 1.2.0 (2026-12-05) — Option A for bre, as proposed
-([ADR 0013](../../adr/0013-bre-gnu-operators-backrefs-leftmost-longest.md) § 2). ADR 0009's bre half is superseded
+([ADR 0013](../../../adr/0013-bre-gnu-operators-backrefs-leftmost-longest.md) § 2). ADR 0009's bre half is superseded
 and carries a dated note that kriya is the consumer it said did not exist. Originally verified OPEN 2026-11-03 against
 niyama 1.1.0 (8df7fb3), as folded into cyrius 6.7.18.
 **Placement:** unpinned — niyama backlog. Fixed here and released as a niyama tag; cyrius then re-vendors the fold byte-identical from that tag.

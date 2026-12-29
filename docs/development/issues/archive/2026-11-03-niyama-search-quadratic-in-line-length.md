@@ -1,7 +1,7 @@
 # niyama `bre` / `re2` search is quadratic in line length: one 8 KB line takes 7 s — RESOLVED (niyama 1.2.0)
 
 **Status:** ✅ **RESOLVED** in niyama 1.2.0 (2026-12-05), with both proposed fixes
-([ADR 0013](../../adr/0013-bre-gnu-operators-backrefs-leftmost-longest.md) § 4). Listed under **Security** in the
+([ADR 0013](../../../adr/0013-bre-gnu-operators-backrefs-leftmost-longest.md) § 4). Listed under **Security** in the
 CHANGELOG: re2's linear-time contract is a DoS property. Originally verified OPEN 2026-11-03 against niyama 1.1.0
 (8df7fb3), as folded into cyrius 6.7.18.
 **Placement:** unpinned — niyama backlog. Fixed here and released as a niyama tag; cyrius then re-vendors the fold byte-identical from that tag.

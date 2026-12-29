@@ -1,7 +1,7 @@
 # niyama `bre` charges its step budget for a backreference compare it does not make, so `\(.\{20,\}\)\1` gives up on a 3,000-byte line after 0.3 s — RESOLVED (niyama 1.2.6)
 
 **Status:** **RESOLVED** in niyama 1.2.6 (2026-12-29), with both halves of the proposed fix
-([ADR 0015](../../adr/0015-gnu-anchors-in-re2-and-lifted-bre-limits.md) § 3). The repro prints 589,956, 2,429,206
+([ADR 0015](../../../adr/0015-gnu-anchors-in-re2-and-lifted-bre-limits.md) § 3). The repro prints 589,956, 2,429,206
 and 9,857,706 steps. At 100,000,000 a 6,000-byte line is answered; the walk is quadratic, so a line past about 6,300 bytes
 still gives up (10,000 bytes need 249 million). Originally verified OPEN 2026-12-24 against niyama
 1.2.3, as folded into cyrius 6.7.24, and again 2026-12-29 on 1.2.5.

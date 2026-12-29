@@ -1,7 +1,7 @@
 # niyama `bre` reads `\+ \? \| \w \W \s \S \b \B` as literal characters, so a GNU-style pattern silently matches the wrong lines — RESOLVED (niyama 1.2.0)
 
 **Status:** ✅ **RESOLVED** in niyama 1.2.0 (2026-12-05) — fix 1, the GNU meanings, always on
-([ADR 0013](../../adr/0013-bre-gnu-operators-backrefs-leftmost-longest.md) § 1). Originally verified OPEN
+([ADR 0013](../../../adr/0013-bre-gnu-operators-backrefs-leftmost-longest.md) § 1). Originally verified OPEN
 2026-11-03 against niyama 1.1.0 (8df7fb3), as folded into cyrius 6.7.18.
 **Placement:** unpinned — niyama backlog. Fixed here and released as a niyama tag; cyrius then re-vendors the fold byte-identical from that tag.
 **Discovered:** recorded by kriya at 1.6.x (kriya roadmap § Gated, M11) and never filed until 2026-11-03.
