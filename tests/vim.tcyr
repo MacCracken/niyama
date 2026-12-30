@@ -208,7 +208,7 @@ fn main() {
     assert_eq(t_search("xyz$", "wxyz"), 1, "$ end");
     # Mid-pattern `^` is literal in magic.
     assert_eq(t_match("a^b", "a^b"), 1, "^ literal mid-pattern (magic)");
-    # In very-nomagic, `^` is literal everywhere unless it's `\^` at start.
+    # In very-nomagic, `^` is literal everywhere, and `\^` the anchor.
     assert_eq(t_match_mode("^", VIM_MODE_VERY_NOMAGIC, "^"), 1, "^ literal in V");
     assert_eq(t_match_mode("\\^abc", VIM_MODE_VERY_NOMAGIC, "abc"), 1, "\\^ anchor in V");
 

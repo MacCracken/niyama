@@ -119,6 +119,8 @@ fn is(e, pat, s, want) {
     return assert_eq(streq(got, want), 1, pat);
 }
 
+# The same for a subject of more than one line. vim was asked for it in a buffer: a string has no lines for it.
+fn is_nl(e, pat, s, want) { return is(e, pat, s, want); }
 # Write character `c` at `p` as UTF-8; how many bytes it took.
 fn t_utf8(p, c) {
     if (c < 0x80) { store8(p, c); return 1; }
@@ -329,6 +331,68 @@ fn main() {
     is(M, "\\<a\\>", "ba a", "3,4");
     is(NM, "\\<a\\+", "ba aa", "3,5");
     is(VN, "\\<a\\=\\>", "ba aa", "-");
+
+    # `^` and `$` are anchors at the ends of a branch, not of the pattern alone; `*` is a star at its start.
+    test_group("vim-anchors-of-a-branch");
+    is(M, "x\\|^b", "ab", "-");
+    is(M, "x\\|^b", "ba", "0,1");
+    is(M, "\\(^b\\)", "ab", "-");
+    is(M, "\\(^b\\)", "ba", "0,1 0,1");
+    is(M, "\\(\\(^b\\|x\\)\\)a", "bba", "-");
+    is(M, "\\(a$\\)", "aba", "2,3 2,3");
+    is(M, "a$\\|b", "cab", "2,3");
+    is(M, "\\(a$\\|b\\)c", "a$c", "-");
+    is(M, "\\(a\\|$\\)", "b", "1,1 1,1");
+    is(M, "a$b", "a$b", "0,3");
+    is(M, "a^b", "a^b", "0,3");
+    is(M, "^^a", "^a", "0,2");
+    is(M, "a$$", "a$", "0,2");
+    is(M, "$*", "$$", "0,2");
+    is(M, "\\(\\)^", "a^", "1,2 1,1");
+    is(M, "\\<^a", "a", "-");
+    is(NM, "x\\|^b", "ab", "-");
+    is(NM, "\\(a$\\)", "aba", "2,3 2,3");
+    is(NM, "\\(a$\\)", "a$", "-");
+    is(VM, "x|^b", "ab", "-");
+    is(VM, "a^b", "a^b", "-");
+    is(VM, "(a$)", "aba", "2,3 2,3");
+    is(VN, "a\\^", "a^", "-");
+    is(VN, "x\\|\\^b", "ab", "-");
+    is(VN, "\\zs\\^b", "ba", "0,1");
+    is(VN, "a\\$b", "a$b", "-");
+    is(VN, "\\(a\\$\\)", "aba", "2,3 2,3");
+    is(VN, "a$b^", "a$b^", "0,4");
+    is_nl(M, "a\\n^b", "a\nb", "0,3");
+    is_nl(M, "a$\\nb", "a\nb", "0,3");
+    is_nl(M, "a\\n\\(^b\\)", "a\n^b", "-");
+    is_nl(M, "a\\n*^b", "a\n^b", "0,4");
+    is_nl(M, "a\\n^*b", "a\n*b", "0,4");
+    is_nl(NM, "a$\\n^b", "a\nb", "0,3");
+    is_nl(VM, "a$\\n^b", "a\nb", "0,3");
+    is_nl(VN, "a\\$\\n\\^b", "a\nb", "0,3");
+    test_group("vim-a-star-in-front");
+    is(M, "^*", "*", "0,1");
+    is(M, "^*a", "b*a", "-");
+    is(M, "^*a", "*a", "0,2");
+    is(M, "^**", "***", "0,3");
+    is(M, "^*\\{2}", "***", "0,2");
+    is(M, "^***", "***", "E1");
+    is(M, "x\\|^*", "*", "0,1");
+    is(M, "\\(^*\\)", "*", "0,1 0,1");
+    is(M, "a^*", "a^^", "0,3");
+    is(M, "^\\+", "a", "0,0");
+    is(NM, "^*", "*", "0,1");
+    is(NM, "^\\*a", "a", "0,1");
+    is(VM, "^*", "*", "0,1");
+    is(VM, "a^*", "a*", "-");
+    is(VM, "*a", "*a", "0,2");
+    is(VM, "(*a)", "*a", "0,2 0,2");
+    is(VM, "x|*a", "*a", "0,2");
+    is(VM, "**", "**", "0,2");
+    is(VM, "***", "**", "E1");
+    is(VM, "()**", "a", "E1");
+    is(VM, "^+", "a", "0,0");
+    is(VN, "\\^\\*", "*", "0,0");
 
     return assert_summary();
 }

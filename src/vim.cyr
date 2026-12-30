@@ -474,22 +474,32 @@ fn _vim_bracket_open_bare(c): i64 {
     return 0;
 }
 
-# `^` is BOL (at pattern-start) in v, m, M; literal in V (needs `\^`).
-fn _vim_anchor_bol_bare(c, at_start): i64 {
-    if (c != 94) { return 0; }
-    if (_vim_mode == VIM_MODE_VERY_NOMAGIC) { return 0; }
+# 1.3.0 (ADR 0016) — what stands in front of the atom to come: nothing in its branch (the start, `\(`, `\|`), an anchor
+# `^`, a `\n`, or anything else. It says what a bare `^` and a bare `*` are. Until 1.2.6 only the start of the pattern
+# counted, so `x\|^b` looked for a ^, and `^*` was a star over the anchor.
+var _VIM_LEAD_NONE = 0;
+var _VIM_LEAD_OPEN = 1;
+var _VIM_LEAD_BOL  = 2;
+var _VIM_LEAD_NL   = 3;
+var _vim_lead = 0;
+
+# A bare `^` behind `lead`: an anchor anywhere in v, in m and M at the start of a branch and behind a `\n`, never in V.
+fn _vim_is_bol(lead): i64 {
     if (_vim_mode == VIM_MODE_VERY_MAGIC) { return 1; }
-    # m, M: only special at pattern start
-    if (at_start == 1) { return 1; }
+    if (_vim_mode == VIM_MODE_VERY_NOMAGIC) { return 0; }
+    if (lead == _VIM_LEAD_OPEN || lead == _VIM_LEAD_NL) { return 1; }
     return 0;
 }
 
-# `$` is EOL (at pattern-end) in v, m, M; literal in V.
-fn _vim_anchor_eol_bare(c, at_end): i64 {
-    if (c != 36) { return 0; }
-    if (_vim_mode == VIM_MODE_VERY_NOMAGIC) { return 0; }
+# A bare `$` with the rest of the pattern at `pos`: an anchor anywhere in v, in m and M at the end of a branch (the end,
+# `\)`, `\|`) and before a `\n`, never in V.
+fn _vim_is_eol(pos): i64 {
     if (_vim_mode == VIM_MODE_VERY_MAGIC) { return 1; }
-    if (at_end == 1) { return 1; }
+    if (_vim_mode == VIM_MODE_VERY_NOMAGIC) { return 0; }
+    if (pos >= _vim_pat_len) { return 1; }
+    if (pos + 1 >= _vim_pat_len || load8(_vim_pat + pos) != 92) { return 0; }
+    var e = load8(_vim_pat + pos + 1);
+    if (e == 41 || e == 124 || e == 110) { return 1; }
     return 0;
 }
 
@@ -583,29 +593,34 @@ fn _vim_parse_class(): i64 {
 
 # === Recursive-descent vim compiler ==================================
 
-fn _vim_parse_primary(at_start): i64 {
+fn _vim_parse_primary(): i64 {
     if (_vim_pos >= _vim_pat_len) { _vim_err = VIM_E_SYNTAX; return 0; }
     var c = load8(_vim_pat + _vim_pos);
+    var lead = _vim_lead;
+    _vim_lead = _VIM_LEAD_NONE;
 
     # Bare `^` BOL anchor?
-    if (_vim_anchor_bol_bare(c, at_start) == 1) {
+    if (c == 94 && _vim_is_bol(lead) == 1) {
         _vim_pos = _vim_pos + 1;
         _vim_emit_op(VIM_OP_BOL);
+        _vim_lead = _VIM_LEAD_BOL;
         return 0;
     }
 
-    # Bare `$` EOL anchor? Need to check if at end of pattern.
-    if (c == 36) {
-        var at_end = 0;
-        if (_vim_pos + 1 == _vim_pat_len) { at_end = 1; }
-        # also at end of group: next char would be `\)` or `)` — but we
-        # treat any `$` not followed by more pattern in the current
-        # concat as anchor. Simpler: just check at_end-of-pattern.
-        if (_vim_anchor_eol_bare(c, at_end) == 1) {
-            _vim_pos = _vim_pos + 1;
-            _vim_emit_op(VIM_OP_EOL);
-            return 0;
-        }
+    # Bare `$` EOL anchor?
+    if (c == 36 && _vim_is_eol(_vim_pos + 1) == 1) {
+        _vim_pos = _vim_pos + 1;
+        _vim_emit_op(VIM_OP_EOL);
+        return 0;
+    }
+
+    # A bare `*` where it is special (m, v). _vim_parse_atom takes the ones behind an atom, so this one stands where vim
+    # reads a character, at the start of a branch or behind an anchor `^`, or behind another quantifier (its E871).
+    if (c == 42 && _vim_mode <= VIM_MODE_MAGIC) {
+        if (lead != _VIM_LEAD_OPEN && lead != _VIM_LEAD_BOL) { _vim_err = VIM_E_SYNTAX; return 0; }
+        _vim_pos = _vim_pos + 1;
+        _vim_emit_char(c);
+        return 0;
     }
 
     # Bare `.` any-byte?
@@ -637,6 +652,7 @@ fn _vim_parse_primary(at_start): i64 {
         if (_vim_err != VIM_E_OK) { return 0; }
         if (_vim_pos >= _vim_pat_len || load8(_vim_pat + _vim_pos) != 41) { _vim_err = VIM_E_SYNTAX; return 0; }
         _vim_pos = _vim_pos + 1;
+        _vim_lead = _VIM_LEAD_NONE;
         _vim_emit_save(capture_idx * 2 + 1);
         return 0;
     }
@@ -673,6 +689,7 @@ fn _vim_parse_primary(at_start): i64 {
                 _vim_err = VIM_E_SYNTAX; return 0;
             }
             _vim_pos = _vim_pos + 2;
+            _vim_lead = _VIM_LEAD_NONE;
             _vim_emit_save(capture_idx2 * 2 + 1);
             return 0;
         }
@@ -789,21 +806,12 @@ fn _vim_parse_primary(at_start): i64 {
             _vim_emit_class(neg2, cci);
             return 0;
         }
-        # \^ in very-nomagic = anchor BOL (at pattern-start).
-        if (e == 94 && _vim_mode == VIM_MODE_VERY_NOMAGIC && at_start == 1) {
+        # \^ and \$ in very nomagic are the anchors, wherever they stand (1.3.0; it was at the pattern's ends alone).
+        if (_vim_mode == VIM_MODE_VERY_NOMAGIC && (e == 94 || e == 36)) {
             _vim_pos = _vim_pos + 2;
-            _vim_emit_op(VIM_OP_BOL);
+            if (e == 94) { _vim_emit_op(VIM_OP_BOL); }
+            else          { _vim_emit_op(VIM_OP_EOL); }
             return 0;
-        }
-        # \$ in very-nomagic = anchor EOL (at pattern-end).
-        if (e == 36 && _vim_mode == VIM_MODE_VERY_NOMAGIC) {
-            var at_end2 = 0;
-            if (_vim_pos + 2 == _vim_pat_len) { at_end2 = 1; }
-            if (at_end2 == 1) {
-                _vim_pos = _vim_pos + 2;
-                _vim_emit_op(VIM_OP_EOL);
-                return 0;
-            }
         }
 
         # 1.3.0 (ADR 0016) — what vim knows and niyama does not is refused: `\_x`, and where the mode makes them
@@ -817,6 +825,7 @@ fn _vim_parse_primary(at_start): i64 {
         # Otherwise a character, or an escape that is none of niyama's.
         var lc = _vim_lit_byte();
         if (_vim_err == VIM_E_OK) { _vim_emit_char(lc); }
+        if (lc == 10) { _vim_lead = _VIM_LEAD_NL; }
         return 0;
     }
 
@@ -1083,22 +1092,22 @@ fn _vim_apply_multi(atom_start): i64 {
 }
 
 # One atom and the quantifier behind it. vim takes one: `a**` and `a*\{2}` are its E871, and refused since 1.3.0 (ADR
-# 0016). The second was a character, so `a**` looked for a star. _vim_parse_primary refuses one at the start of an atom;
-# only magic's bare `*` is a character there, so it is looked for here.
-fn _vim_parse_atom(at_start): i64 {
+# 0016). The second was a character, so `a**` looked for a star. _vim_parse_primary refuses one at the start of an atom.
+fn _vim_parse_atom(): i64 {
     var atom_start = _vim_instr_n;
-    _vim_parse_primary(at_start);
+    _vim_parse_primary();
     if (_vim_err != VIM_E_OK) { return 0; }
-    if (_vim_apply_multi(atom_start) == 0) { return 0; }
-    if (_vim_err != VIM_E_OK) { return 0; }
-    if (_vim_mode == VIM_MODE_MAGIC && _vim_pos < _vim_pat_len) {
-        if (load8(_vim_pat + _vim_pos) == 42) { _vim_err = VIM_E_SYNTAX; }
+    # Behind an anchor `^` a bare `*` is a star, the next atom.
+    if (_vim_lead == _VIM_LEAD_BOL && _vim_pos < _vim_pat_len) {
+        if (load8(_vim_pat + _vim_pos) == 42) { return 0; }
     }
+    if (_vim_apply_multi(atom_start) == 1) { _vim_lead = _VIM_LEAD_NONE; }
     return 0;
 }
 
-fn _vim_parse_concat(at_start): i64 {
-    var first = at_start;
+# The atoms of one branch, up to its `\|`, its `\)` or the end.
+fn _vim_parse_concat(): i64 {
+    _vim_lead = _VIM_LEAD_OPEN;
     while (_vim_pos < _vim_pat_len) {
         # Stop at alternation or close-paren.
         var c = load8(_vim_pat + _vim_pos);
@@ -1109,8 +1118,7 @@ fn _vim_parse_concat(at_start): i64 {
             if (_vim_alt_after_bs(e) == 1) { return 0; }
             if (_vim_close_paren_after_bs(e) == 1) { return 0; }
         }
-        _vim_parse_atom(first);
-        first = 0;
+        _vim_parse_atom();
         if (_vim_err != VIM_E_OK) { return 0; }
     }
     return 0;
@@ -1118,7 +1126,7 @@ fn _vim_parse_concat(at_start): i64 {
 
 fn _vim_parse_alt(): i64 {
     var left_start = _vim_instr_n;
-    _vim_parse_concat(0);
+    _vim_parse_concat();
     if (_vim_err != VIM_E_OK) { return 0; }
     while (_vim_pos < _vim_pat_len) {
         var c = load8(_vim_pat + _vim_pos);
@@ -1143,7 +1151,7 @@ fn _vim_parse_alt(): i64 {
         var jmp_idx = _vim_emit_jmp(0);
         var right_start = _vim_instr_n;
         _vim_patch_arg2(left_start, right_start);
-        _vim_parse_concat(0);
+        _vim_parse_concat();
         if (_vim_err != VIM_E_OK) { return 0; }
         _vim_patch_arg1(jmp_idx, _vim_instr_n);
     }
@@ -1195,44 +1203,13 @@ fn niyama_vim_compile_opts(pat, mode): i64 {
     _vim_err = VIM_E_OK;
     _vim_saw_ze = 0;
     _vim_emit_save(0);
-    # Top-level concat (handles alternations).
-    # at_start = 1 for first primary so `^` is recognized as anchor.
-    var lstart = _vim_instr_n;
-    _vim_parse_concat(1);
+    # 1.3.0 — the pattern is one more alternation; this function had a copy of _vim_parse_alt. What ends it before the
+    # pattern does is a `\)` without its `\(`.
+    _vim_parse_alt();
+    if (_vim_err == VIM_E_OK && _vim_pos != _vim_pat_len) { _vim_err = VIM_E_SYNTAX; }
     if (_vim_err != VIM_E_OK) {
         _vim_last_err = _vim_err;
         return 0;
-    }
-    while (_vim_pos < _vim_pat_len) {
-        var c = load8(_vim_pat + _vim_pos);
-        var is_alt = 0;
-        if (_vim_alt_bare(c) == 1) { is_alt = 1; _vim_pos = _vim_pos + 1; }
-        elif (c == 92 && _vim_pos + 1 < _vim_pat_len) {
-            var e = load8(_vim_pat + _vim_pos + 1);
-            if (_vim_alt_after_bs(e) == 1) { is_alt = 1; _vim_pos = _vim_pos + 2; }
-        }
-        if (is_alt == 0) { _vim_err = VIM_E_SYNTAX; _vim_last_err = _vim_err; return 0; }
-        var lend = _vim_instr_n;
-        # v1.0.9 — the shift grows the program by one slot WITHOUT going through
-        # _vim_emit_raw, so it bypasses that function's MAX_INSTRS ceiling. Without
-        # this guard a deeply-nested pattern walks _vim_instr_n past the end of the
-        # NFA's instruction region and _vim_shift_right writes out of bounds.
-        # 1.2.1 — _vim_last_err too: it was left at the previous compile's code.
-        if (_vim_instr_n >= VIM_MAX_INSTRS) { _vim_err = VIM_E_TOO_LARGE; _vim_last_err = _vim_err; return 0; }
-        _vim_shift_right(lstart, lend);
-        _vim_shift_targets_one(lstart, lend);
-        _vim_instr_n = _vim_instr_n + 1;
-        store64(_vim_instr_base + lstart * 16, _vim_w0(VIM_OP_SPLIT, 0, lstart + 1));
-        store64(_vim_instr_base + lstart * 16 + 8, 0);
-        var jidx = _vim_emit_jmp(0);
-        var rstart = _vim_instr_n;
-        _vim_patch_arg2(lstart, rstart);
-        _vim_parse_concat(0);
-        if (_vim_err != VIM_E_OK) { _vim_last_err = _vim_err; return 0; }
-        _vim_patch_arg1(jidx, _vim_instr_n);
-    }
-    if (_vim_pos != _vim_pat_len) {
-        _vim_err = VIM_E_SYNTAX; _vim_last_err = _vim_err; return 0;
     }
     if (_vim_saw_ze == 0) {
         _vim_emit_save(1);
