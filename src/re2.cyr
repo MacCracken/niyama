@@ -88,6 +88,10 @@ var RE2_OP_UCHAR     = 18;      # codepoint literal — match cp == stored
 # (e.g. ß↔SS — 1:many) is NOT in scope for v0.8.0; if a consumer
 # asks, it goes onto the v0.8.x ladder.
 var RE2_OP_UCHAR_CI  = 19;      # case-insensitive codepoint literal
+# 1.3.0 — a bracket with characters past ASCII in it (ADR 0016 § 5): CLASS and NCLASS with ranges beside the bitmap,
+# which word1 names (_nfa_rng). Bit 32 of word0 is (?i). A bracket without one keeps its opcode, and its cost.
+var _RE2_OP_UCLASS   = 20;
+var _RE2_OP_NUCLASS  = 21;
 
 var RE2_NFA_HEADER_SIZE = 256;  # extended for name table (was 216)
 var RE2_OFF_INSTR_COUNT = 0;
@@ -280,6 +284,12 @@ fn _re2_emit_class(neg, ci): i64 {
     var op = RE2_OP_CLASS;
     if (neg == 1) { op = RE2_OP_NCLASS; }
     return _re2_emit_raw(op | (ci << 8), 0);
+}
+# The same for a bracket whose ranges start at index `first` of the table; a plain CLASS when it has none.
+fn _re2_emit_bracket(neg, ci, first): i64 {
+    if (_nfa_rng_n == first) { return _re2_emit_class(neg, ci); }
+    var w0 = (_RE2_OP_UCLASS + neg) | (ci << 8) | (_re2_flag_i << 32);
+    return _re2_emit_raw(w0, first | ((_nfa_rng_n - first) << 32));
 }
 fn _re2_emit_save(idx): i64 { return _re2_emit_raw(RE2_OP_SAVE | (idx << 8), 0); }
 fn _re2_emit_jmp(target): i64 { return _re2_emit_raw(RE2_OP_JMP | (target << 32), 0); }
@@ -542,27 +552,65 @@ fn _re2_lit_byte(): i64 {
     return c;
 }
 
+# The character at _re2_pos in a bracket (1.3.0): one past ASCII is one character. It was its two to four bytes.
+fn _re2_class_char(): i64 {
+    if (_re2_pos >= _re2_pat_len || load8(_re2_pat + _re2_pos) < 128) { return _re2_lit_byte(); }
+    _re2_pos = _re2_pos + _uc_decode_utf8(_re2_pat, _re2_pos, _re2_pat_len, _re2_m_cp_slot);
+    return load64(_re2_m_cp_slot);
+}
+
+# Put `lo` to `hi` into the bracket `ci`: the ASCII part into its bitmap, the rest into its ranges, the last in the
+# table from index `first` on.
+fn _re2_class_add(ci, first, lo, hi): i64 {
+    if (lo < 128) {
+        if (hi < 128) { return _re2_class_range_folded(ci, lo, hi); }
+        _re2_class_range_folded(ci, lo, 127);
+        lo = 128;
+    }
+    if (_nfa_rng_add(first, lo, hi) < 0) { _re2_err = RE2_E_TOO_LARGE; }
+    return 0;
+}
+
+# The end of a bracket under (?i). The matcher asks a bracket's ranges for the character it reads, for its capital and
+# for the small letter of that (_re2_uclass_has). So a bracket finds a letter by its capital and by its small letter,
+# but not by a form that is neither: `ς`, beside `Σ` and `σ`, or the Kelvin sign, beside `K` and `k`. There are 31 of
+# them (tests/flavor_rules.tcyr finds them in the stdlib's tables), and one in the bracket brings its small letter.
+fn _re2_class_odd(ci, first): i64 {
+    var odd = "\xc2\xb5\xc5\xbf\xc7\x85\xc7\x88\xc7\x8b\xc7\xb2\xcd\x85\xcf\x82\xcf\x90\xcf\x91\xcf\x95\xcf\x96\xcf" +
+        "\xb0\xcf\xb1\xcf\xb4\xcf\xb5\xe1\xb2\x80\xe1\xb2\x81\xe1\xb2\x82\xe1\xb2\x83\xe1\xb2\x84\xe1\xb2\x85" +
+        "\xe1\xb2\x86\xe1\xb2\x87\xe1\xb2\x88\xe1\xba\x9b\xe1\xba\x9e\xe1\xbe\xbe\xe2\x84\xa6\xe2\x84\xaa\xe2" +
+        "\x84\xab";
+    var i = 0;
+    while (i < 77) {
+        i = i + _uc_decode_utf8(odd, i, 77, _re2_m_cp_slot);
+        var c = load64(_re2_m_cp_slot);
+        if (_nfa_rng_has(_nfa_rng, first | ((_nfa_rng_n - first) << 32), c) == 1) {
+            var low = unicode_to_lower(unicode_to_upper(c));
+            if (low < 128) { _re2_class_set_folded(ci, low); }
+            elif (_nfa_rng_add(first, low, low) < 0) { _re2_err = RE2_E_TOO_LARGE; return 0; }
+        }
+    }
+    return 0;
+}
+
 # One member of a bracket at _re2_pos and, behind a `-`, the end of the range it starts (1.3.0: the parser had this
 # twice, for a member with a backslash and for one without). A range that ends before it starts is refused (1.3.0,
 # ADR 0016): `[z-a]` was empty. So is one that ends in a class, which is no byte: `[a-\d]` ran to the d.
-fn _re2_class_member(ci): i64 {
-    var lo = _re2_lit_byte();
+fn _re2_class_member(ci, first): i64 {
+    var lo = _re2_class_char();
     if (_re2_err != RE2_E_OK) { return 0; }
-    if (_nfa_range_dash(_re2_pat, _re2_pat_len, _re2_pos) == 0) {
-        _re2_class_set_folded(ci, lo);
-        return 0;
-    }
+    if (_nfa_range_dash(_re2_pat, _re2_pat_len, _re2_pos) == 0) { return _re2_class_add(ci, first, lo, lo); }
     _re2_pos = _re2_pos + 1;
-    var hi = _re2_lit_byte();
+    var hi = _re2_class_char();
     if (_re2_err != RE2_E_OK) { return 0; }
     if (hi < lo) { _re2_err = RE2_E_SYNTAX; return 0; }
-    _re2_class_range_folded(ci, lo, hi);
-    return 0;
+    return _re2_class_add(ci, first, lo, hi);
 }
 
 # Parse a `[...]` bracket-expression body. Returns the class index;
 # negation encoded as -(ci+1).
 fn _re2_parse_class(): i64 {
+    var first_rng = _nfa_rng_n;
     var ci = _re2_alloc_class();
     if (_re2_err != RE2_E_OK) { return ci; }
     var neg = 0;
@@ -644,16 +692,20 @@ fn _re2_parse_class(): i64 {
                 _re2_pos = _re2_pos + 2;
             }
             else {
-                _re2_class_member(ci);
+                _re2_class_member(ci, first_rng);
                 if (_re2_err != RE2_E_OK) { return 0 - 1; }
             }
             first = 0;
         }
         else {
-            _re2_class_member(ci);
+            _re2_class_member(ci, first_rng);
             if (_re2_err != RE2_E_OK) { return 0 - 1; }
             first = 0;
         }
+    }
+    if (_re2_flag_i == 1 && _nfa_rng_n > first_rng) {
+        _re2_class_odd(ci, first_rng);
+        if (_re2_err != RE2_E_OK) { return 0 - 1; }
     }
     if (neg == 1) { return 0 - (ci + 1); }
     return ci;
@@ -796,11 +848,12 @@ fn _re2_parse_primary(): i64 {
     }
     elif (c == 91) {
         _re2_pos = _re2_pos + 1;
+        var first_rng = _nfa_rng_n;
         var ci = _re2_parse_class();
         if (_re2_err != RE2_E_OK) { return 0; }
         var neg = 0;
         if (ci < 0) { neg = 1; ci = 0 - (ci + 1); }
-        _re2_emit_class(neg, ci);
+        _re2_emit_bracket(neg, ci, first_rng);
     }
     elif (c == 92) {
         if (_re2_pos + 1 >= _re2_pat_len) { _re2_err = RE2_E_SYNTAX; return 0; }
@@ -958,7 +1011,8 @@ var _RE2_EATS = 0x3F901E;
 
 # x* -> SPLIT body, exit ; body ; JMP back. 1.3.0 (ADR 0016) — when the body can match nothing it is `(x+)?`, as in RE2.
 # One SPLIT cannot be both the way in and the way on then: `(|a)*` over `aa` met it a second time at offset 0, by its
-# empty branch, dropped that path as one already seen, and went on with the `a`: (0,2). RE2 is done with the first: (0,0).
+# empty branch, dropped that path as one already seen, and went on with the `a`: (0,2). RE2 is done with the first:
+# (0,0).
 fn _re2_apply_star(lo, lazy): i64 {
     _re2_m_gen = _re2_m_gen + 1;
     if (_nfa_nullable(_re2_instr_base, lo, _re2_instr_n, _RE2_EATS, _re2_m_lastgen, _re2_m_gen) == 1) {
@@ -1182,6 +1236,7 @@ fn _re2_compile(pat, flags): i64 {
     _re2_name_base = names;
     _re2_instr_n = 0;
     _re2_class_n = 0;
+    _nfa_rng_n = 0;
     _re2_capture_n = 0;
     _re2_depth = 0;
     _re2_name_n = 0;
@@ -1255,6 +1310,17 @@ fn _re2_class_get_at(class_base, ci, c): i64 {
     var b = load8(off);
     if ((b >> (c & 7)) & 1) { return 1; }
     return 0;
+}
+
+# 1.3.0 — 1 when the bracket of a UCLASS or NUCLASS (`w0`, `w1`) holds the character `cp`, whose first byte is `c`.
+fn _re2_uclass_has(class_base, rng, w0, w1, c, cp): i64 {
+    if (_re2_class_get_at(class_base, (w0 >> 8) & 0xFF, c) == 1) { return 1; }
+    if (c < 128) { return 0; }
+    if (_nfa_rng_has(rng, w1, cp) == 1) { return 1; }
+    if ((w0 >> 32) == 0) { return 0; }
+    var up = unicode_to_upper(cp);
+    if (_nfa_rng_has(rng, w1, up) == 1) { return 1; }
+    return _nfa_rng_has(rng, w1, unicode_to_lower(up));
 }
 
 # v1.0.9 — copy thread `ti`'s save slots out of `list_base` into `dst`. The
@@ -1560,6 +1626,13 @@ fn _re2_pike_exec(nfa, input, input_len, from, anchored): i64 {
                     }
                     elif (iop == RE2_OP_NUPROP) {
                         adv = 1 - _uprops_test(cp, (iw0 >> 32) & 0x3FFFFFFF);
+                    }
+                    elif (iop >= _RE2_OP_UCLASS) {
+                        # 1.3.0 — a bracket with a character past ASCII; NUCLASS is the next number. The ranges stand
+                        # behind the literal block.
+                        var iw1 = load64(instrs + pc * 16 + 8);
+                        adv = _re2_uclass_has(class_base, lits + _NFA_LIT_BLOCK, iw0, iw1, c, cp);
+                        if (iop == _RE2_OP_NUCLASS) { adv = 1 - adv; }
                     }
                     if (adv == 1) {
                         if (load64(_re2_m_lastgen + (pc + 1) * 8) != _re2_m_gen) {

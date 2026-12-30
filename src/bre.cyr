@@ -1032,6 +1032,7 @@ fn niyama_bre_compile(pat): i64 {
     _bre_class_base = classes;
     _bre_instr_n = 0;
     _bre_class_n = 0;
+    _nfa_rng_n = 0;
     _bre_capture_n = 0;
     _bre_nest = 0;
     _bre_closed = 0;

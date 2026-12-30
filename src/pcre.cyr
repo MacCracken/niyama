@@ -1876,6 +1876,7 @@ fn niyama_pcre_compile(pat): i64 {
     _pcre_name_base = names;
     _pcre_instr_n = 0;
     _pcre_class_n = 0;
+    _nfa_rng_n = 0;
     _pcre_capture_n = 0;
     _pcre_depth = 0;
     _pcre_name_n = 0;
