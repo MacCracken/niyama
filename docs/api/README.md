@@ -115,9 +115,8 @@ untrusted input (per ADR 0003).
   `longest_match`.
 - `RE2_FLAG_GNU_ANCHORS = 2` (**1.2.6**): `\<` and `\>` are the start and the
   end of a word, `` \` `` and `\'` the start and the end of the subject, as in
-  GNU's ERE. Without it, as in `niyama_re2_compile`, each of the four is
-  `RE2_E_BAD_ESCAPE` since 1.3.0. (It was the character behind the `\`, as RE2
-  itself has it. The text of `RE2::QuoteMeta` has these escapes.)
+  GNU's ERE. Without it, as in `niyama_re2_compile`, each of the four is the
+  character behind the `\`: `\<foo` finds `<foo` and does not find `foo`.
 
 `grep -E` is both: `RE2_FLAG_LONGEST + RE2_FLAG_GNU_ANCHORS`.
 

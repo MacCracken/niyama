@@ -300,7 +300,7 @@ fn main() {
     # does not have. Through 1.2.6 each of these compiled, as the character behind the backslash.
     test_group("escapes-each-flavor-has");
     t_set(t_refused(0, "x\\", "", 7), "ACDEFGHIJKLMNOPQRTUVXYZcdeghijklmopquxyz", "bre");
-    t_set(t_refused(1, "x\\", "", 10), "'<>ACEFGHIJKLMNOQRTUVXYZ`ceghijklmoquxyz", "re2");
+    t_set(t_refused(1, "x\\", "", 10), "ACEFGHIJKLMNOQRTUVXYZceghijklmoquxyz", "re2");
     t_set(t_refused(2, "x\\", "", 13), "ACEFGHIJLMNOQRTUVXYZceghijklmoquvxyz", "pcre");
     t_set(t_refused(3, "x\\", "", 6), "%&0@ABCEFGHIJKLMNOQRTUVXYZ_abcefghijklmoquvxyz", "vim, magic");
     t_set(t_refused(4, "x\\", "", 6), "0ABCEFGHIJKLMNOQRTUVXYZ_abcefghijklmoquvxyz", "vim, very magic");
@@ -353,6 +353,8 @@ fn main() {
     # The repros of the 2026-12-05 audit.
     assert_eq(t_at(1, "^/admin\\z", "/adminz"), 0 - 2, "re2 ^/admin\\z");
     assert_eq(t_at(1, "(a)\\g1", "ag1"), 0 - 2, "re2 \\g1");
+    # What RE2::QuoteMeta writes: a backslash before every sign, `\<` among them.
+    assert_eq(t_at(1, "\\<a\\>\\`\\'\\-\\/", "x<a>`'-/"), 1, "re2: a quoted text finds itself");
     assert_eq(t_at(1, "[\\p{L}]", "p"), 0 - 2, "re2 [\\p{L}]");
     assert_eq(t_at(2, "\\Aabc\\z", "Aabcz"), 0 - 2, "pcre \\A");
     assert_eq(t_at(2, "\\Q.\\E", "Q.E"), 0 - 2, "pcre \\Q");

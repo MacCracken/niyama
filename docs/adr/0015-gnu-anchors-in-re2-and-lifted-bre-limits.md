@@ -22,8 +22,7 @@ surface to a v1.x minor.
 ### 1. `RE2_FLAG_GNU_ANCHORS = 2`, an option of `niyama_re2_compile_opts`
 
 Under it `\<` is the start of a word, `\>` its end, `` \` `` the start of the subject and `\'` its end. Without it every
-pattern means what it meant: the byte behind the `\`. (Since 1.3.0 they are refused without it:
-[ADR 0016](0016-each-flavors-own-escapes-ranges-and-counts.md).) It can be combined with `RE2_FLAG_LONGEST`, and `grep -E` wants both.
+pattern means what it meant: the byte behind the `\`. It can be combined with `RE2_FLAG_LONGEST`, and `grep -E` wants both.
 
 - No new opcode. `\<` and `\>` are `RE2_OP_BOUNDARY` with an operand (0 `\b`, 1 the word starts here, 2 it ended here);
   `` \` `` and `\'` are `RE2_OP_BOS` and `RE2_OP_EOS`, so `(?m)` does not change them.

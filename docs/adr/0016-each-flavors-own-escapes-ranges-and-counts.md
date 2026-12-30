@@ -49,10 +49,9 @@ What needs a word:
   its manual keeps the meaning open. A library has no place for a warning, so `\d` is refused. This ends the line of
   [ADR 0013](0013-bre-gnu-operators-backrefs-leftmost-longest.md) that kept `\d` as `d`. GNU grep warns of `\/` and `\-` too; they
   stay, for nobody means anything else by them. The six letters are GNU sed's; `\0` for NUL is niyama's own.
-- **re2.** RE2 itself reads `\<`, `\>`, `` \` `` and `\'` as the characters, as it does any sign. They are refused without
-  `RE2_FLAG_GNU_ANCHORS`, for who writes `\<foo\>` mostly means the word ([ADR 0015](0015-gnu-anchors-in-re2-and-lifted-bre-limits.md)).
-  ⚠ The text that `RE2::QuoteMeta` makes has a backslash before every sign, so these four have to lose theirs. In a bracket
-  they are the characters, as before. `\1`–`\9` keep `RE2_E_BACKREF_UNSUPPORTED`, and `\p` without a known name
+- **re2.** RE2 reads `\<`, `\>`, `` \` `` and `\'` as the characters, as it does any sign, and `RE2::QuoteMeta` writes them.
+  So does niyama without `RE2_FLAG_GNU_ANCHORS` ([ADR 0015](0015-gnu-anchors-in-re2-and-lifted-bre-limits.md)), as before.
+  The roadmap wanted them refused there; RE2 does not. `\1`–`\9` keep `RE2_E_BACKREF_UNSUPPORTED`, and `\p` without a known name
   `RE2_E_BAD_PROPERTY`.
 - **pcre.** `\1` with a digit behind it is refused: PCRE2 reads all the digits, so `(a)\10` is group 10 or the character with
   the octal number 10. It was group 1 and a `0`.
@@ -99,7 +98,6 @@ Refused now:
 |---|---|---|
 | bre | `\d` `\x41` | the characters `d`, `x41` |
 | re2 | `^/admin\z` `\x41` `\Q.\E` `\A` | `^/adminz`, `x41`, `Q.E`, `A` |
-| re2 without the flag | `\<foo\>` | `<foo>` |
 | re2 | `[\p{L}]` | one of `p{L}` |
 | pcre | `\Aabc\z` `\x41` `\R` `\h` `\e` `\k<n>` | the letters |
 | pcre | `\v` | a vertical tab; PCRE2 means any vertical space |
@@ -138,7 +136,6 @@ A pattern that was refused before can have another code: what comes first in it 
     character in each engine and mode.
 - **Negative**
   - A `grep` on niyama's bre has to take the backslash out itself if it wants GNU's reading of `\d`. The error code tells it.
-  - Text quoted by `RE2::QuoteMeta` does not compile in re2 when it holds `<`, `>`, `'` or a backquote.
   - `[\w]` in vim has to be written `\w`, or `[0-9A-Za-z_]`.
 - **Neutral**
   - The escapes that are refused can be added later. Nothing that compiles will change its meaning by it.
