@@ -522,7 +522,8 @@ fn _vim_class_byte(): i64 {
 }
 
 # One member of a bracket at _vim_pos and, behind a `-`, the end of the range it starts (1.3.0: the parser had this
-# twice, for a member with a backslash and for one without).
+# twice, for a member with a backslash and for one without). A range that ends before it starts is refused (1.3.0,
+# ADR 0016): `[z-a]` was empty.
 fn _vim_class_member(ci): i64 {
     var lo = _vim_class_byte();
     if (_vim_err != VIM_E_OK) { return 0; }
@@ -533,6 +534,7 @@ fn _vim_class_member(ci): i64 {
     _vim_pos = _vim_pos + 1;
     var hi = _vim_class_byte();
     if (_vim_err != VIM_E_OK) { return 0; }
+    if (hi < lo) { _vim_err = VIM_E_SYNTAX; return 0; }
     _vim_class_range(ci, lo, hi);
     return 0;
 }
@@ -641,6 +643,12 @@ fn _vim_parse_primary(at_start): i64 {
     if (c == 92) {
         if (_vim_pos + 1 >= _vim_pat_len) { _vim_err = VIM_E_SYNTAX; return 0; }
         var e = load8(_vim_pat + _vim_pos + 1);
+
+        # 1.3.0 (ADR 0016) — a quantifier with nothing in front of it, vim's E866: `\+a`, `\(\{2}\)`, `\*a` in nomagic.
+        # It was a character.
+        if (_vim_mode != VIM_MODE_VERY_MAGIC) {
+            if (_vim_quant_after_bs(e) == 1 || e == 123) { _vim_err = VIM_E_SYNTAX; return 0; }
+        }
 
         # \1-\9 — REJECTED per ADR 0006 / ADR 0009.
         if (e >= 49 && e <= 57) {
@@ -817,11 +825,11 @@ fn _vim_parse_primary(at_start): i64 {
         return 0;
     }
 
-    # In very-magic mode, `|` `)` are reserved (not literal).
+    # In very-magic mode, `|` `)` `}` are reserved (not literal), and so is a
+    # quantifier with nothing in front of it (`=` too since 1.3.0).
     if (_vim_mode == VIM_MODE_VERY_MAGIC) {
-        if (c == 124 || c == 41 || c == 42 || c == 43 || c == 63 || c == 123 || c == 125) {
-            _vim_err = VIM_E_SYNTAX; return 0;
-        }
+        if (c == 124 || c == 41 || c == 125) { _vim_err = VIM_E_SYNTAX; return 0; }
+        if (_vim_quant_bare(c) == 1 || c == 123) { _vim_err = VIM_E_SYNTAX; return 0; }
         # 1.3.0 — `%`, `&` and `@` are `\%`, `\&` and `\@` of the other modes.
         if (c == 37 || c == 38 || c == 64) { _vim_err = VIM_E_BAD_ESCAPE; return 0; }
     }
@@ -924,67 +932,53 @@ fn _vim_apply_star_inline(body_start, lazy): i64 {
     return 0;
 }
 
-# Apply brace quantifier: {n} {n,m} {n,} optionally with `-` for lazy.
-# At entry, _vim_pos is just past the opening `{` (whether bare or
-# backslash-prefixed). The atom is [atom_start, _vim_instr_n); copies are
-# appended from its template (v1.0.9).
-fn _vim_apply_brace_q(atom_start, has_bs): i64 {
+# The digits of a count at _vim_pos, or -1 when there are none. 1.2.1 — it saturates past 1,000,000, above every
+# ceiling, so it is refused: it used to wrap, and a 20-digit count compiled as a small one.
+fn _vim_read_count(): i64 {
+    var v = 0 - 1;
+    while (_vim_pos < _vim_pat_len) {
+        var d = load8(_vim_pat + _vim_pos);
+        if (d < 48 || d > 57) { return v; }
+        if (v < 0) { v = 0; }
+        if (v <= 1000000) { v = v * 10 + (d - 48); }
+        if (v > 1000000) { v = 1000001; }
+        _vim_pos = _vim_pos + 1;
+    }
+    return v;
+}
+
+# Apply a brace quantifier to the atom at [atom_start, _vim_instr_n); copies are appended from its template (v1.0.9). At
+# entry _vim_pos is just past the `{`. What stands in the braces is vim's (1.3.0, ADR 0016): a `-` for the shortest
+# match, then `n`, `n,m`, `n,`, `,m` or nothing. A count that is not there is 0 or no limit, two in the wrong order are
+# swapped, and the end is `}` or `\}`. Until 1.2.6 a count had to come first or a `-`, `\}` had to close them, two in
+# the wrong order were an error, and `\{-,m}` was `\{-}`.
+fn _vim_apply_brace_q(atom_start): i64 {
     if (_vim_instr_n == atom_start) { _vim_err = VIM_E_SYNTAX; return 0; }
     # v1.0.9 — snapshot the compiled atom; repetitions are relocated copies.
     var tmpl_n = _vim_tmpl_save(atom_start, _vim_instr_n);
     var lazy = 0;
     if (_vim_pos < _vim_pat_len && load8(_vim_pat + _vim_pos) == 45) {
-        # `\{-` or `{-` is lazy variant.
         lazy = 1;
         _vim_pos = _vim_pos + 1;
     }
-    var n_min = 0;
-    var have_min = 0;
-    while (_vim_pos < _vim_pat_len && load8(_vim_pat + _vim_pos) >= 48 && load8(_vim_pat + _vim_pos) <= 57) {
-        # 1.2.1 — saturate. The count used to wrap: a 20-digit one came out small
-        # and compiled as that many copies (`a{18446744073709551617}` was `a{1}`).
-        # Past 1,000,000 it now stays above every ceiling, so it is refused.
-        if (n_min <= 1000000) { n_min = n_min * 10 + (load8(_vim_pat + _vim_pos) - 48); }
-        if (n_min > 1000000) { n_min = 1000001; }
-        _vim_pos = _vim_pos + 1;
-        have_min = 1;
-    }
+    var n_min = _vim_read_count();
     var n_max = n_min;
-    var open_ended = 0;
     if (_vim_pos < _vim_pat_len && load8(_vim_pat + _vim_pos) == 44) {
         _vim_pos = _vim_pos + 1;
-        n_max = 0;
-        var have_max = 0;
-        while (_vim_pos < _vim_pat_len && load8(_vim_pat + _vim_pos) >= 48 && load8(_vim_pat + _vim_pos) <= 57) {
-            if (n_max <= 1000000) { n_max = n_max * 10 + (load8(_vim_pat + _vim_pos) - 48); }
-            if (n_max > 1000000) { n_max = 1000001; }
-            _vim_pos = _vim_pos + 1;
-            have_max = 1;
-        }
-        if (have_max == 0) { open_ended = 1; n_max = 0; }
+        n_max = _vim_read_count();
     }
-    if (have_min == 0 && lazy == 0) { _vim_err = VIM_E_SYNTAX; return 0; }
-    if (lazy == 1 && have_min == 0) {
-        # `\{-}` (vim shorthand for lazy `*`).
-        n_min = 0;
-        open_ended = 1;
+    if (n_min < 0) { n_min = 0; }
+    var open_ended = 0;
+    if (n_max < 0) { open_ended = 1; n_max = 0; }
+    if (_vim_pos < _vim_pat_len && load8(_vim_pat + _vim_pos) == 92) { _vim_pos = _vim_pos + 1; }
+    if (_vim_pos >= _vim_pat_len || load8(_vim_pat + _vim_pos) != 125) { _vim_err = VIM_E_SYNTAX; return 0; }
+    _vim_pos = _vim_pos + 1;
+    if (open_ended == 0 && n_max < n_min) {
+        var t = n_min;
+        n_min = n_max;
+        n_max = t;
     }
-    # Expect closing brace. In magic+below: `\}`. In very-magic: `}`.
-    if (has_bs == 1) {
-        if (_vim_pos + 1 >= _vim_pat_len) { _vim_err = VIM_E_SYNTAX; return 0; }
-        if (load8(_vim_pat + _vim_pos) != 92 || load8(_vim_pat + _vim_pos + 1) != 125) {
-            _vim_err = VIM_E_SYNTAX; return 0;
-        }
-        _vim_pos = _vim_pos + 2;
-    } else {
-        if (_vim_pos >= _vim_pat_len || load8(_vim_pat + _vim_pos) != 125) {
-            _vim_err = VIM_E_SYNTAX; return 0;
-        }
-        _vim_pos = _vim_pos + 1;
-    }
-    var pos_after_q = _vim_pos;
-    if (open_ended == 0 && n_max < n_min) { _vim_err = VIM_E_SYNTAX; return 0; }
-    if (n_max > 1000) { _vim_err = VIM_E_TOO_LARGE; return 0; }
+    if (n_min > 1000 || n_max > 1000) { _vim_err = VIM_E_TOO_LARGE; return 0; }
     if (n_min == 0) {
         _vim_instr_n = atom_start;
         if (open_ended == 1) {
@@ -1047,14 +1041,11 @@ fn _vim_apply_brace_q(atom_start, has_bs): i64 {
             }
         }
     }
-    _vim_pos = pos_after_q;
     return 0;
 }
 
-fn _vim_parse_atom(at_start): i64 {
-    var atom_start = _vim_instr_n;
-    _vim_parse_primary(at_start);
-    if (_vim_err != VIM_E_OK) { return 0; }
+# Apply the quantifier at _vim_pos to the atom at [atom_start, _vim_instr_n). Returns 0 when there is none.
+fn _vim_apply_multi(atom_start): i64 {
     if (_vim_pos >= _vim_pat_len) { return 0; }
     var c = load8(_vim_pat + _vim_pos);
 
@@ -1062,14 +1053,14 @@ fn _vim_parse_atom(at_start): i64 {
     if (_vim_quant_bare(c) == 1) {
         _vim_pos = _vim_pos + 1;
         _vim_apply_simple_q(atom_start, _vim_quant_op(c), 0);
-        return 0;
+        return 1;
     }
 
     # Bare brace-quantifier?
     if (_vim_brace_open_bare(c) == 1) {
         _vim_pos = _vim_pos + 1;
-        _vim_apply_brace_q(atom_start, 0);
-        return 0;
+        _vim_apply_brace_q(atom_start);
+        return 1;
     }
 
     # Backslash quantifier?
@@ -1078,13 +1069,28 @@ fn _vim_parse_atom(at_start): i64 {
         if (_vim_quant_after_bs(e) == 1) {
             _vim_pos = _vim_pos + 2;
             _vim_apply_simple_q(atom_start, _vim_quant_op(e), 0);
-            return 0;
+            return 1;
         }
         if (_vim_brace_open_after_bs(e) == 1) {
             _vim_pos = _vim_pos + 2;
-            _vim_apply_brace_q(atom_start, 1);
-            return 0;
+            _vim_apply_brace_q(atom_start);
+            return 1;
         }
+    }
+    return 0;
+}
+
+# One atom and the quantifier behind it. vim takes one: `a**` and `a*\{2}` are its E871, and refused since 1.3.0 (ADR
+# 0016). The second was a character, so `a**` looked for a star. _vim_parse_primary refuses one at the start of an atom;
+# only magic's bare `*` is a character there, so it is looked for here.
+fn _vim_parse_atom(at_start): i64 {
+    var atom_start = _vim_instr_n;
+    _vim_parse_primary(at_start);
+    if (_vim_err != VIM_E_OK) { return 0; }
+    if (_vim_apply_multi(atom_start) == 0) { return 0; }
+    if (_vim_err != VIM_E_OK) { return 0; }
+    if (_vim_mode == VIM_MODE_MAGIC && _vim_pos < _vim_pat_len) {
+        if (load8(_vim_pat + _vim_pos) == 42) { _vim_err = VIM_E_SYNTAX; }
     }
     return 0;
 }

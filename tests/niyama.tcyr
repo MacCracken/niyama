@@ -86,12 +86,20 @@ fn t_nul(e, pat) {
     return t_search_at(e, h, s, 5, 0);
 }
 
-# bre: the match of `pat` in `s` as start * 1000 + end.
-fn t_ext0(pat, s) {
-    var h = niyama_bre_compile(pat);
+# The match of `pat` in `s` as start * 1000 + end; -1 for none, -2 when it does not compile.
+fn t_ext(e, pat, s) {
+    var h = t_open(e, pat);
     if (h == 0) { return 0 - 2; }
-    if (niyama_bre_search(h, s) < 0) { return 0 - 1; }
-    return niyama_bre_group_start(h, 0) * 1000 + niyama_bre_group_end(h, 0);
+    var v = e;
+    if (e > 3) { v = 3; }
+    if (t_search_at(v, h, s, strlen(s), 0) < 0) { return 0 - 1; }
+    return t_gs(v, h, 0) * 1000 + t_ge(v, h, 0);
+}
+
+# The code that compiling `pat` gives, 0 when it compiles.
+fn t_code_of(e, pat) {
+    if (t_open(e, pat) != 0) { return 0; }
+    return t_code(e);
 }
 
 # The characters from `!` to `~` that make `pre` c `post` fail with `code`.
@@ -240,6 +248,16 @@ fn main() {
         assert_eq(t_after(ge, gh, 3), 0, "len below 0");
         assert_eq(t_after(ge, gh, 4), 0, "from past len");
         assert_eq(t_after(ge, gh, 5), 0, "a subject without the b");
+        # All nine groups, so all 20 places.
+        gp = "(a)(b)(c)(d)(e)(f)(g)(h)(i)";
+        if (ge == 0 || ge == 3) {
+            gp = "\\(a\\)\\(b\\)\\(c\\)\\(d\\)\\(e\\)\\(f\\)\\(g\\)\\(h\\)\\(i\\)";
+        }
+        gh = t_compile(ge, gp);
+        assert_eq(t_search_at(ge, gh, "xabcdefghi", 10, 0), 1, "nine groups");
+        assert_eq(t_spans(ge, gh), 20, "... are found");
+        assert_eq(t_search_at(ge, gh, "xabcdefgh-", 10, 0), 0 - 1, "a miss behind it");
+        assert_eq(t_spans(ge, gh), 0, "... leaves none");
         # A class at the end: no literal is required, so the matcher itself answers.
         gp = "(a)([bc])$";
         if (ge == 0 || ge == 3) { gp = "\\(a\\)\\([bc]\\)$"; }
@@ -314,6 +332,7 @@ fn main() {
         assert_eq(t_nul(se, "a\\0b"), 1, "\\0 is NUL: bre, re2, pcre");
         assert_eq(t_nul(se, "a\\08"), 0 - 1, "\\08 is NUL and an 8");
         assert_eq(t_at(se, "\\012", "\n"), 0 - 2, "\\012 is a number");
+        assert_eq(t_at(se, "\\07", "7"), 0 - 2, "\\07 too");
         assert_eq(t_at(se, "\\_", "a_"), 1, "\\_");
         se = se + 1;
     }
@@ -333,6 +352,7 @@ fn main() {
     assert_eq(t_at(2, "\\Q.\\E", "Q.E"), 0 - 2, "pcre \\Q");
     assert_eq(t_at(2, "(?<n>a)\\k<n>", "ak<n>"), 0 - 2, "pcre \\k<n>");
     assert_eq(t_at(2, "(a)\\10", "aa0"), 0 - 2, "pcre \\10 is not group 1 and a 0");
+    assert_eq(t_at(2, "(a)\\19", "aa9"), 0 - 2, "pcre \\19");
     assert_eq(t_at(2, "(a)\\1x0", "aax0"), 0, "... \\1 with something else behind it is");
     assert_eq(t_at(2, "[\\p{L}]", "p"), 0 - 2, "pcre [\\p{L}]");
     assert_eq(niyama_pcre_last_error(), PCRE_E_UNICODE_PROP_UNSUPPORTED, "... has the code it had");
@@ -347,12 +367,12 @@ fn main() {
 
     # A bracket in bre and in vim: a backslash is a character.
     test_group("backslash-in-a-bracket");
-    assert_eq(t_ext0("[^\\/]*$", "a\\b/c\\d"), 6007, "bre: [^\\/]*$ in a\\b/c\\d, as sed has it");
-    assert_eq(t_ext0("[\\n]", "a\nn"), 2003, "bre: [\\n] is a backslash or an n");
-    assert_eq(t_ext0("[\\n]", "a\\n"), 1002, "...");
-    assert_eq(t_ext0("[a\\]]", "a\\]"), 1003, "bre: [a\\] ends there");
-    assert_eq(t_ext0("[\\-a]*", "xZ^a\\"), 0, "bre: [\\-a] is a range");
-    assert_eq(t_ext0("[\\-a]\\{1,\\}", "xZ^a\\"), 2005, "... from the backslash to a");
+    assert_eq(t_ext(0, "[^\\/]*$", "a\\b/c\\d"), 6007, "bre: [^\\/]*$ in a\\b/c\\d, as sed has it");
+    assert_eq(t_ext(0, "[\\n]", "a\nn"), 2003, "bre: [\\n] is a backslash or an n");
+    assert_eq(t_ext(0, "[\\n]", "a\\n"), 1002, "...");
+    assert_eq(t_ext(0, "[a\\]]", "a\\]"), 1003, "bre: [a\\] ends there");
+    assert_eq(t_ext(0, "[\\-a]*", "xZ^a\\"), 0, "bre: [\\-a] is a range");
+    assert_eq(t_ext(0, "[\\-a]\\{1,\\}", "xZ^a\\"), 2005, "... from the backslash to a");
     assert_eq(t_at(3, "[\\/]", "a\\/"), 1, "vim: [\\/] is a backslash or a slash");
     assert_eq(t_at(3, "[^\\/]\\+$", "\\/ab"), 2, "vim: [^\\/] is neither");
     assert_eq(t_at(3, "[\\]]", "a\\]"), 2, "vim: \\] is a ]");
@@ -365,6 +385,125 @@ fn main() {
     assert_eq(t_at(1, "[\\/\\.]", "a\\/"), 2, "re2: \\/ is a slash there");
     assert_eq(t_at(2, "[\\/\\.]", "a\\/"), 2, "pcre: too");
     assert_eq(t_at(1, "[\\<]", "a<"), 1, "re2: \\< is a < there");
+
+    # === 1.3.0 — ranges and counts (ADR 0016) =============================
+    # A range that ends before it starts was an empty one, and one that ends in a class ended in its letter.
+    test_group("ranges");
+    var re = 0;
+    while (re < 7) {
+        var br = "[z-a]";
+        var b2 = "[^b-a]x";
+        var b3 = "[a-a]";
+        var b4 = "[a-]";
+        if (re > 4) { br = "\\[z-a]"; b2 = "\\[^b-a]x"; b3 = "\\[a-a]"; b4 = "\\[a-]"; }
+        assert_eq(t_code_of(re, br), 1, "[z-a] is a syntax error");
+        assert_eq(t_code_of(re, b2), 1, "[^b-a] too");
+        assert_eq(t_at(re, b3, "xa"), 1, "[a-a] is an a");
+        assert_eq(t_at(re, b4, "x-"), 1, "[a-] is an a or a -");
+        re = re + 1;
+    }
+    assert_eq(t_code_of(1, "[a-\\d]"), RE2_E_BAD_ESCAPE, "re2 [a-\\d]");
+    assert_eq(t_code_of(2, "[a-\\d]"), PCRE_E_BAD_ESCAPE, "pcre [a-\\d]");
+    assert_eq(t_code_of(3, "[a-\\d]"), VIM_E_BAD_ESCAPE, "vim [a-\\d]");
+    assert_eq(t_at(1, "[\\d-z]+$", "a5-z"), 1, "re2 [\\d-z]: RE2 takes the - as itself");
+    assert_eq(t_at(1, "[[:digit:]-z]+$", "a5-z"), 1, "re2 [[:digit:]-z]");
+    assert_eq(t_at(1, "[+-\\-]+$", "a+,-"), 1, "re2: an escape ends a range");
+    assert_eq(t_code_of(2, "[\\d-z]"), PCRE_E_SYNTAX, "pcre [\\d-z], as PCRE2");
+    assert_eq(t_code_of(2, "[\\W-z]"), PCRE_E_SYNTAX, "pcre [\\W-z]");
+    assert_eq(t_code_of(2, "[[:digit:]-z]"), PCRE_E_SYNTAX, "pcre [[:digit:]-z]");
+    assert_eq(t_code_of(2, "[A-[:digit:]]"), PCRE_E_SYNTAX, "pcre [A-[:digit:]]");
+    assert_eq(t_code_of(2, "[A-[:digit:]\\]"), PCRE_E_SYNTAX, "... and [A-[:digit:]\\], which that ] does not close");
+    assert_eq(t_at(2, "[\\--0-z]+$", "a-/z"), 1, "pcre [\\--0-z]: a range is no class, the second - is itself");
+    assert_eq(t_code_of(1, "[\\"), RE2_E_SYNTAX, "re2 [\\ ends too soon");
+    assert_eq(t_code_of(2, "[\\"), PCRE_E_SYNTAX, "pcre [\\");
+    assert_eq(t_code_of(3, "[\\"), VIM_E_SYNTAX, "vim [\\");
+    assert_eq(t_code_of(0, "[\\"), BRE_E_SYNTAX, "bre [\\");
+    assert_eq(t_at(2, "[\\d-]+$", "a5-"), 1, "pcre [\\d-] is fine");
+    assert_eq(t_at(2, "[[:digit:]-]+$", "a5-"), 1, "pcre [[:digit:]-]");
+    assert_eq(t_at(2, "[a-c-e]+$", "db-e"), 1, "pcre [a-c-e]: the second - is itself");
+    assert_eq(t_at(2, "[A-[:x]+$", "aB[:x"), 1, "pcre [A-[:x]: that is no class");
+    assert_eq(t_code_of(0, "[[:digit:]-z]"), BRE_E_SYNTAX, "bre [[:digit:]-z], as GNU");
+    assert_eq(t_code_of(0, "[A-[:digit:]]"), BRE_E_SYNTAX, "bre [A-[:digit:]]");
+    assert_eq(t_code_of(0, "[a-c-e]"), BRE_E_SYNTAX, "bre [a-c-e]");
+    assert_eq(t_ext(0, "[[:digit:]-]*$", "a5-"), 1003, "bre [[:digit:]-] is fine");
+    assert_eq(t_ext(0, "[a-c-]*$", "eb-"), 1003, "bre [a-c-]");
+    assert_eq(t_ext(0, "[%--]*$", "a%,-"), 1004, "bre [%--] ends in a -");
+    assert_eq(t_ext(0, "[--a]\\{1,\\}$", "z-5"), 1003, "bre [--a] starts with one");
+    assert_eq(t_ext(3, "[[:digit:]-z]*$", "a5-z"), 1004, "vim [[:digit:]-z]: the - is itself, as in vim");
+    assert_eq(t_ext(3, "[A-[:digit:]]", "aB]"), 1003, "vim [A-[:digit:]]: a range to the [, and a ] behind it");
+
+    test_group("counts");
+    assert_eq(t_code_of(1, "a{1001,}"), RE2_E_TOO_LARGE, "re2: an open count has the ceiling");
+    assert_eq(t_code_of(1, "a{1000,}"), RE2_E_OK, "... which is 1,000");
+    assert_eq(t_code_of(2, "a{1001,}"), PCRE_E_TOO_LARGE, "pcre: too");
+    assert_eq(t_code_of(2, "a{1000,}"), PCRE_E_OK, "...");
+    assert_eq(t_code_of(2, "(?:){1001,}"), PCRE_E_SYNTAX, "... behind something to repeat");
+    assert_eq(t_code_of(3, "a\\{1001,}"), VIM_E_TOO_LARGE, "vim: too");
+    assert_eq(t_code_of(3, "a\\{1000,}"), VIM_E_OK, "...");
+    assert_eq(t_code_of(0, "a\\{1001,\\}"), BRE_E_OK, "bre: its ceiling is 32,767 (1.2.6)");
+    # vim's braces. Each on `xaaaa`: where the match starts and ends.
+    assert_eq(t_ext(3, "a\\{2,3}", "xaaaa"), 1004, "\\{2,3}");
+    assert_eq(t_ext(3, "a\\{2,3\\}", "xaaaa"), 1004, "\\{2,3\\} still");
+    assert_eq(t_ext(3, "a\\{2}", "xaaaa"), 1003, "\\{2}");
+    assert_eq(t_ext(3, "a\\{2,}", "xaaaa"), 1005, "\\{2,}");
+    assert_eq(t_ext(3, "xa\\{}", "xaaaa"), 5, "\\{} is *");
+    assert_eq(t_ext(3, "xa\\{,}", "xaaaa"), 5, "\\{,} too");
+    assert_eq(t_ext(3, "xa\\{,2}", "xaaaa"), 3, "\\{,2}");
+    assert_eq(t_ext(3, "xa\\{,2\\}", "xaaaa"), 3, "\\{,2\\}");
+    assert_eq(t_ext(3, "a\\{3,2}", "xaaaa"), 1004, "\\{3,2} is \\{2,3}");
+    assert_eq(t_ext(3, "xa\\{-}", "xaaaa"), 1, "\\{-} takes the fewest");
+    assert_eq(t_ext(3, "xa\\{-}$", "xaaaa"), 5, "... and as many as it needs");
+    assert_eq(t_ext(3, "xa\\{-,}", "xaaaa"), 1, "\\{-,}");
+    assert_eq(t_ext(3, "xa\\{-,2}", "xaaaa"), 1, "\\{-,2}");
+    assert_eq(t_ext(3, "xa\\{-,2}$", "xaaaa"), 0 - 1, "... and no more than two");
+    assert_eq(t_ext(3, "xa\\{-,4}$", "xaaaa"), 5, "... four are enough");
+    assert_eq(t_ext(3, "xa\\{-2,3}", "xaaaa"), 3, "\\{-2,3}");
+    assert_eq(t_ext(3, "xa\\{-3,2}", "xaaaa"), 3, "\\{-3,2} too");
+    assert_eq(t_ext(3, "xa\\{-2}", "xaaaa"), 3, "\\{-2}");
+    assert_eq(t_ext(3, "xa\\{0}", "xaaaa"), 1, "\\{0}");
+    assert_eq(t_ext(3, "xa\\{,0}", "xaaaa"), 1, "\\{,0}");
+    assert_eq(t_ext(4, "xa{,2}", "xaaaa"), 3, "very magic: {,2}");
+    assert_eq(t_ext(4, "xa{}", "xaaaa"), 5, "very magic: {}");
+    assert_eq(t_ext(4, "a{3,2\\}", "xaaaa"), 1004, "very magic: {3,2\\}, which vim takes");
+    assert_eq(t_ext(5, "xa\\{,2}", "xaaaa"), 3, "nomagic");
+    assert_eq(t_ext(6, "xa\\{,2}", "xaaaa"), 3, "very nomagic");
+    assert_eq(t_code_of(3, "a\\{"), VIM_E_SYNTAX, "\\{ alone");
+    assert_eq(t_code_of(3, "a\\{2"), VIM_E_SYNTAX, "\\{2");
+    assert_eq(t_code_of(3, "a\\{2\\"), VIM_E_SYNTAX, "\\{2\\");
+    assert_eq(t_code_of(3, "a\\{x}"), VIM_E_SYNTAX, "\\{x}");
+    assert_eq(t_code_of(3, "a\\{1,2,3}"), VIM_E_SYNTAX, "\\{1,2,3}");
+    assert_eq(t_code_of(3, "a\\{2,18446744073709551617}"), VIM_E_TOO_LARGE, "a count that wraps");
+
+    # vim takes one quantifier behind an atom, and one only there.
+    test_group("vim-quantifiers-one-behind-an-atom");
+    assert_eq(t_code_of(3, "a**"), VIM_E_SYNTAX, "a**");
+    assert_eq(t_code_of(3, "a*\\+"), VIM_E_SYNTAX, "a*\\+");
+    assert_eq(t_code_of(3, "a\\+*"), VIM_E_SYNTAX, "a\\+*");
+    assert_eq(t_code_of(3, "a\\{2}*"), VIM_E_SYNTAX, "a\\{2}*");
+    assert_eq(t_code_of(3, "a*\\{2}"), VIM_E_SYNTAX, "a*\\{2}");
+    assert_eq(t_code_of(3, "a\\{0}\\="), VIM_E_SYNTAX, "a\\{0}\\=");
+    assert_eq(t_code_of(3, "\\(a*\\)\\?\\?"), VIM_E_SYNTAX, "behind a group");
+    assert_eq(t_code_of(4, "a**"), VIM_E_SYNTAX, "very magic: a**");
+    assert_eq(t_code_of(4, "a+{2}"), VIM_E_SYNTAX, "very magic: a+{2}");
+    assert_eq(t_code_of(4, "a*="), VIM_E_SYNTAX, "very magic: a*=");
+    assert_eq(t_code_of(5, "a\\*\\*"), VIM_E_SYNTAX, "nomagic: a\\*\\*");
+    assert_eq(t_code_of(6, "a\\*\\+"), VIM_E_SYNTAX, "very nomagic: a\\*\\+");
+    assert_eq(t_ext(3, "\\(a*\\)*b", "aab"), 3, "a group with one can be repeated");
+    assert_eq(t_ext(3, "a*\\*", "aa*"), 3, "a*\\* ends in a star");
+    assert_eq(t_ext(4, "a*\\+", "aa+"), 3, "very magic: a*\\+ ends in a plus");
+    assert_eq(t_ext(5, "a\\**", "aa*"), 3, "nomagic: a\\** ends in a star");
+    assert_eq(t_ext(3, "**", "**"), 2, "** in front is a star, repeated");
+    assert_eq(t_ext(3, "\\(*a\\)", "*a"), 2, "\\(* is a star");
+    assert_eq(t_ext(3, "x\\|*a", "*a"), 2, "\\|* is one");
+    assert_eq(t_code_of(3, "\\+a"), VIM_E_SYNTAX, "\\+ in front");
+    assert_eq(t_code_of(3, "\\=a"), VIM_E_SYNTAX, "\\= in front");
+    assert_eq(t_code_of(3, "\\{2}a"), VIM_E_SYNTAX, "\\{2} in front");
+    assert_eq(t_code_of(3, "\\(\\?a\\)"), VIM_E_SYNTAX, "\\? behind \\(");
+    assert_eq(t_code_of(3, "x\\|\\+"), VIM_E_SYNTAX, "\\+ behind \\|");
+    assert_eq(t_code_of(4, "=a"), VIM_E_SYNTAX, "very magic: = in front");
+    assert_eq(t_code_of(5, "\\*a"), VIM_E_SYNTAX, "nomagic: \\* in front");
+    assert_eq(t_code_of(6, "\\*a"), VIM_E_SYNTAX, "very nomagic: \\* in front");
+    assert_eq(t_ext(5, "*a", "*a"), 2, "nomagic: a bare * is a star");
 
     return assert_summary();
 }

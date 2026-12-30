@@ -417,7 +417,7 @@ fn _bre_class_byte(): i64 {
 }
 
 # One member of a bracket at _bre_pos and, behind a `-`, the end of the range it starts (1.3.0: the parser had this
-# twice).
+# twice). A range that ends before it starts, or in a class, is refused (1.3.0, ADR 0016): `[z-a]` was empty.
 fn _bre_class_member(ci): i64 {
     var lo = _bre_class_byte();
     if (_bre_err != BRE_E_OK) { return 0; }
@@ -426,8 +426,12 @@ fn _bre_class_member(ci): i64 {
         return 0;
     }
     _bre_pos = _bre_pos + 1;
+    if (_posix_class_at(_bre_pat, _bre_pos, _bre_pat_len) == 1) { _bre_err = BRE_E_SYNTAX; return 0; }
     var hi = _bre_class_byte();
     if (_bre_err != BRE_E_OK) { return 0; }
+    if (hi < lo) { _bre_err = BRE_E_SYNTAX; return 0; }
+    # The end of one range starts no other: `[a-c-e]` (POSIX leaves it open; GNU grep and sed refuse it).
+    if (_nfa_range_dash(_bre_pat, _bre_pat_len, _bre_pos) == 1) { _bre_err = BRE_E_SYNTAX; return 0; }
     _bre_class_range(ci, lo, hi);
     return 0;
 }
@@ -464,6 +468,8 @@ fn _bre_parse_class(): i64 {
             if (category == 0) { _bre_err = BRE_E_SYNTAX; return 0 - 1; }
             _posix_apply_filler(_bre_class_base, ci, category);
             _bre_pos = _posix_match_end_pos;
+            # 1.3.0 — a class starts no range: `[[:digit:]-z]`.
+            if (_nfa_range_dash(_bre_pat, _bre_pat_len, _bre_pos) == 1) { _bre_err = BRE_E_SYNTAX; return 0 - 1; }
             first = 0;
         }
         else {

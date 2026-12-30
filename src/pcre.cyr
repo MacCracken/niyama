@@ -805,7 +805,8 @@ fn _pcre_lit_byte(): i64 {
 }
 
 # One member of a bracket at _pcre_pos and, behind a `-`, the end of the range it starts (1.3.0: the parser had this
-# twice, for a member with a backslash and for one without).
+# twice, for a member with a backslash and for one without). A range that ends before it starts, or in a class, is
+# refused (1.3.0, ADR 0016): `[z-a]` was empty, and `[a-\d]` ran to the d.
 fn _pcre_class_member(ci): i64 {
     var lo = _pcre_lit_byte();
     if (_pcre_err != PCRE_E_OK) { return 0; }
@@ -814,8 +815,10 @@ fn _pcre_class_member(ci): i64 {
         return 0;
     }
     _pcre_pos = _pcre_pos + 1;
+    if (_posix_class_at(_pcre_pat, _pcre_pos, _pcre_pat_len) == 1) { _pcre_err = PCRE_E_SYNTAX; return 0; }
     var hi = _pcre_lit_byte();
     if (_pcre_err != PCRE_E_OK) { return 0; }
+    if (hi < lo) { _pcre_err = PCRE_E_SYNTAX; return 0; }
     _pcre_class_range_folded(ci, lo, hi);
     return 0;
 }
@@ -839,6 +842,7 @@ fn _pcre_parse_class(): i64 {
         }
         elif (pc == 92 && _pcre_pos + 1 < _pcre_pat_len) {
             var nx = load8(_pcre_pat + _pcre_pos + 1);
+            var cls = 1;
             if (nx == 100)      { _pcre_class_fill_digit(ci); _pcre_pos = _pcre_pos + 2; }
             elif (nx == 119)    { _pcre_class_fill_word(ci);  _pcre_pos = _pcre_pos + 2; }
             elif (nx == 115)    { _pcre_class_fill_space(ci); _pcre_pos = _pcre_pos + 2; }
@@ -896,8 +900,14 @@ fn _pcre_parse_class(): i64 {
                 return 0 - 1;
             }
             else {
+                cls = 0;
                 _pcre_class_member(ci);
                 if (_pcre_err != PCRE_E_OK) { return 0 - 1; }
+            }
+            # 1.3.0 (ADR 0016) — a class starts no range: PCRE2 refuses `[\d-z]` and `[[:digit:]-z]`.
+            if (cls == 1 && _nfa_range_dash(_pcre_pat, _pcre_pat_len, _pcre_pos) == 1) {
+                _pcre_err = PCRE_E_SYNTAX;
+                return 0 - 1;
             }
             first = 0;
         }
@@ -907,6 +917,7 @@ fn _pcre_parse_class(): i64 {
             if (category == 0) { _pcre_err = PCRE_E_SYNTAX; return 0 - 1; }
             _posix_apply_filler(_pcre_class_base, ci, category);
             _pcre_pos = _posix_match_end_pos;
+            if (_nfa_range_dash(_pcre_pat, _pcre_pat_len, _pcre_pos) == 1) { _pcre_err = PCRE_E_SYNTAX; return 0 - 1; }
             first = 0;
         }
         else {
@@ -1660,7 +1671,8 @@ fn _pcre_apply_brace_q(atom_start, loop_start, cap_start): i64 {
     }
     var pos_after_q = _pcre_pos;
     if (open_ended == 0 && n_max < n_min) { _pcre_err = PCRE_E_SYNTAX; return 0; }
-    if (n_max > 1000) { _pcre_err = PCRE_E_TOO_LARGE; return 0; }
+    # 1.3.0 (ADR 0016) — n_min too: `a{1001,}` has no n_max, so it passed.
+    if (n_min > 1000 || n_max > 1000) { _pcre_err = PCRE_E_TOO_LARGE; return 0; }
     if (n_min == 0) {
         _pcre_instr_n = atom_start;
         if (open_ended == 1) {

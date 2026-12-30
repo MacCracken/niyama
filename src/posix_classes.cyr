@@ -185,6 +185,16 @@ fn _posix_match_class_name(pat, pos, pat_len): i64 {
     return category;
 }
 
+# 1.3.0 (ADR 0016) — 1 when a whole `[:name:]` stands at `pos`. In bre and pcre no range ends in one: in `[A-[:digit:]]`
+# the end was the `[`, and the rest were members of the bracket.
+fn _posix_class_at(pat, pos, pat_len): i64 {
+    if (pos + 1 >= pat_len)        { return 0; }
+    if (load8(pat + pos) != 91)     { return 0; }
+    if (load8(pat + pos + 1) != 58) { return 0; }
+    if (_posix_match_class_name(pat, pos + 2, pat_len) == 0) { return 0; }
+    return 1;
+}
+
 # Apply category (1..12) to class `ci` in `class_base`. Caller is
 # responsible for having allocated `ci` already. Unknown category is
 # a no-op (caller's check should have rejected before calling).
