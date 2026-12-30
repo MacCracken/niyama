@@ -394,6 +394,26 @@ fn main() {
     is(VM, "^+", "a", "0,0");
     is(VN, "\\^\\*", "*", "0,0");
 
+    # A `\ze` counts on the path that met it, and no match ends before it starts.
+    test_group("vim-ze-and-zs");
+    is(M, "\\(a\\ze\\|b\\)c", "bc", "0,2 0,1");
+    is(M, "\\(a\\ze\\|b\\)c", "ac", "0,1 0,1");
+    is(M, "a\\|b\\zec", "a", "0,1");
+    is(M, "a\\|b\\zec", "bc", "0,1");
+    is(M, "\\(a\\ze\\)*b", "b", "0,1");
+    is(M, "\\(a\\ze\\|b\\)*c", "bac", "0,2 1,2");
+    is(M, "\\(a\\zeb\\)\\{2}", "abab", "0,3 2,4");
+    is(M, "a\\ze.*\\ze", "abb", "0,3");
+    is(M, "a\\zeb\\zsc", "abc", "2,2");
+    is(M, "\\zea\\zsb", "ab", "1,1");
+    is(M, "x*\\zea*\\zs", "xaa", "3,3");
+    is(M, "a\\zsb\\zec", "abc", "1,2");
+    is(M, "a\\zebc\\|abc\\zsd\\=", "abcd", "0,1");
+    is(M, "x\\|\\zea", "a", "0,0");
+    is(M, "\\ze", "ab", "0,0");
+    is(VM, "a|b\\zec", "a", "0,1");
+    is(VN, "a\\|b\\zec", "a", "0,1");
+
     return assert_summary();
 }
 

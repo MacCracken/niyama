@@ -1532,6 +1532,12 @@ fn _vim_pike_exec(nfa, input, input_len, from, anchored): i64 {
             store64(nfa + VIM_OFF_SAVES + ks5 * 8, load64(match_saves + ks5 * 8 + 8));
             ks5 = ks5 + 1;
         }
+        # 1.3.0 (ADR 0016) — a path that met no `\ze` ends where the match does: `a\|b\zec` over `a` had no end. And an
+        # end before the start, a `\ze` left of the `\zs`, is the start: vim's match is empty there.
+        var g_end = load64(match_saves + 16);
+        if (g_end < 0) { g_end = best_end; }
+        if (g_end < load64(match_saves + 8)) { g_end = load64(match_saves + 8); }
+        store64(nfa + VIM_OFF_SAVES + 8, g_end);
         store64(nfa + VIM_OFF_MATCH_START, load64(match_saves + 8));
         store64(nfa + VIM_OFF_MATCH_END,   best_end);
         return best_origin;
