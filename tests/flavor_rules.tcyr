@@ -21,7 +21,11 @@ include "src/re2.cyr"
 include "src/pcre.cyr"
 include "src/vim.cyr"
 
-# The engines: 0 to 3 are vim's modes (VIM_MODE_*), then these.
+# The engines: 0 to 3 are vim's modes (VIM_MODE_*), VM very magic, M magic, NM nomagic, VN very nomagic; then these.
+var VM = 0;
+var M = 1;
+var NM = 2;
+var VN = 3;
 var BRE = 4;
 var RE2 = 5;
 var PCRE = 6;
@@ -294,6 +298,37 @@ fn main() {
     var keep = niyama_re2_compile("[α-ω]+");
     is(RE2, "[é]", "é", "0,2");
     assert_eq(niyama_re2_search(keep, "aβ"), 1, "an older handle has its own");
+
+    # vim, very magic: what is special without a backslash is a character with one.
+    test_group("vim-very-magic-toggles");
+    is(VM, "a\\+", "aa+", "1,3");
+    is(VM, "a\\?", "aa?", "1,3");
+    is(VM, "a\\=", "aa=", "1,3");
+    is(VM, "a\\++", "a++", "0,3");
+    is(VM, "\\+", "a+", "1,2");
+    is(VM, "a+\\+", "aa+", "0,3");
+    is(VM, "$\\==", "a=", "2,2");
+    is(VM, "<foo>", "afoo foo", "5,8");
+    is(VM, "<foo", "afoo foo", "5,8");
+    is(VM, "foo>", "foob foo", "5,8");
+    is(VM, "<", " ab", "1,1");
+    is(VM, ">", " ab", "3,3");
+    is(VM, "a<", "a", "-");
+    is(VM, "\\<foo\\>", "foo <foo>", "4,9");
+    is(VM, "(<a|b>)+", "a b", "0,1 0,1");
+    is(VM, "\\{2}", "a{2}", "1,4");
+    is(VM, "a}", "a}", "0,2");
+    is(VM, "}", "a}", "1,2");
+    is(VM, "a{2}}", "aa}", "0,3");
+    is(VM, "a}{2}", "a}}", "0,3");
+    is(VM, "+a", "+a", "E1");
+    is(VM, "{2}a", "aa", "E1");
+    is(VM, ")", ")", "E1");
+    is(M, "a\\+", "aa+", "0,2");
+    is(M, "<a>", "a<a>", "1,4");
+    is(M, "\\<a\\>", "ba a", "3,4");
+    is(NM, "\\<a\\+", "ba aa", "3,5");
+    is(VN, "\\<a\\=\\>", "ba aa", "-");
 
     return assert_summary();
 }

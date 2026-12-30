@@ -401,10 +401,12 @@ fn _vim_quant_op(c): i64 {
 }
 
 # Is `c` a backslash-quantifier (after `\`) in this mode?
-# `\+`, `\?`, `\=` are quantifiers in m, M, V (always available).
+# `\+`, `\?`, `\=` are quantifiers in m, M, V. In very magic the bare ones are, and with a backslash they are the
+# characters (1.3.0, ADR 0016: `a\+` was `a+` there).
 # `\*` is the quantifier in nomagic / very-nomagic (where bare `*` is
 # literal); in magic / very-magic, `\*` is a literal `*`.
 fn _vim_quant_after_bs(c): i64 {
+    if (_vim_mode == VIM_MODE_VERY_MAGIC) { return 0; }
     if (c == 43 || c == 63 || c == 61) { return 1; }
     if (c == 42 && (_vim_mode == VIM_MODE_NOMAGIC || _vim_mode == VIM_MODE_VERY_NOMAGIC)) {
         return 1;
@@ -680,19 +682,12 @@ fn _vim_parse_primary(at_start): i64 {
             _vim_err = VIM_E_SYNTAX; return 0;
         }
 
-        # \< start-of-word boundary. v1.0.9 — was VIM_OP_BOUNDARY (the symmetric
-        # \b test), which also fired at word ENDS.
-        if (e == 60) {
+        # \< a word starts here, \> one ends here; in very magic they are the characters (1.3.0). v1.0.9 — both were
+        # VIM_OP_BOUNDARY (the symmetric \b test), so `\>x` matched "x" at position 0.
+        if (_vim_mode != VIM_MODE_VERY_MAGIC && (e == 60 || e == 62)) {
             _vim_pos = _vim_pos + 2;
-            _vim_emit_op(VIM_OP_WORDBEGIN);
-            return 0;
-        }
-
-        # \> end-of-word boundary. v1.0.9 — was VIM_OP_BOUNDARY, so it also fired
-        # at word STARTS: `\>x` matched "x" at position 0.
-        if (e == 62) {
-            _vim_pos = _vim_pos + 2;
-            _vim_emit_op(VIM_OP_WORDEND);
+            if (e == 60) { _vim_emit_op(VIM_OP_WORDBEGIN); }
+            else          { _vim_emit_op(VIM_OP_WORDEND); }
             return 0;
         }
 
@@ -825,10 +820,17 @@ fn _vim_parse_primary(at_start): i64 {
         return 0;
     }
 
-    # In very-magic mode, `|` `)` `}` are reserved (not literal), and so is a
-    # quantifier with nothing in front of it (`=` too since 1.3.0).
+    # In very-magic mode, `|` and `)` are reserved (not literal), and so is a
+    # quantifier with nothing in front of it (`=` too since 1.3.0). A `}` that closes nothing is itself (1.3.0).
     if (_vim_mode == VIM_MODE_VERY_MAGIC) {
-        if (c == 124 || c == 41 || c == 125) { _vim_err = VIM_E_SYNTAX; return 0; }
+        # 1.3.0 — `<` and `>` are `\<` and `\>` of the other modes. They were the characters.
+        if (c == 60 || c == 62) {
+            _vim_pos = _vim_pos + 1;
+            if (c == 60) { _vim_emit_op(VIM_OP_WORDBEGIN); }
+            else          { _vim_emit_op(VIM_OP_WORDEND); }
+            return 0;
+        }
+        if (c == 124 || c == 41) { _vim_err = VIM_E_SYNTAX; return 0; }
         if (_vim_quant_bare(c) == 1 || c == 123) { _vim_err = VIM_E_SYNTAX; return 0; }
         # 1.3.0 — `%`, `&` and `@` are `\%`, `\&` and `\@` of the other modes.
         if (c == 37 || c == 38 || c == 64) { _vim_err = VIM_E_BAD_ESCAPE; return 0; }
