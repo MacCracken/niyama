@@ -7,7 +7,7 @@
 > consumers) in [`state.md`](state.md). **When an item ships, delete it
 > here**; its CHANGELOG entry is the record.
 >
-> Last swept: 2026-12-29, at v1.2.6.
+> Last swept: 2026-12-30, at v1.3.0.
 
 ## Where niyama is
 
@@ -21,7 +21,7 @@ each kind of change can land:
 | Change | Lands in | Rule |
 |---|---|---|
 | Bug fix, hardening, toolchain pin bump | **This repo** (v1.x patch) — then `dist/niyama.cyr`, then cyrius stdlib's next refold | No new entry points, error codes or opcodes; no behaviour change beyond the fix |
-| Additive surface or changed answers a consumer needs | **This repo** as a v1.x **minor**, with an ADR; cyrius re-vendors the fold byte-identical from the tag | Precedents: 1.1.0 (changed pcre answers, ADR 0012), 1.2.0 (bre/re2 surface, ADR 0013). A flag that changes nothing for who does not pass it, and patterns that were refused, went into a patch once: 1.2.6 (ADR 0015). New symbols at the next free slot; existing values immutable |
+| Additive surface or changed answers a consumer needs | **This repo** as a v1.x **minor**, with an ADR; cyrius re-vendors the fold byte-identical from the tag | Precedents: 1.1.0 (changed pcre answers, ADR 0012), 1.2.0 (bre/re2 surface, ADR 0013), 1.3.0 (changed answers in the four regex engines, ADR 0016). A flag that changes nothing for who does not pass it, and patterns that were refused, went into a patch once: 1.2.6 (ADR 0015). New symbols at the next free slot; existing values immutable |
 | Additive surface growth with no niyama-side consumer | **cyrius stdlib's `lib/niyama.cyr`** | New symbols at the next free slot; existing values immutable (ADR 0010 § Post-fold) |
 | Anything additive-only cannot express | niyama **v2.0** — new namespace | Speculative; v1.x consumers unaffected |
 
@@ -72,61 +72,34 @@ each kind of change can land:
   `const` beside a same-name `var` anywhere in a consumer's unit is a hard
   error. Not recommended for v1.x; revisit only with a v2.0 namespace.
 
-## 1.3.0 — the review's answer-changing fixes
+## Candidates, not yet placed
 
-The 1.2.1 P(-1) review ([audit](../audit/2026-12-05-audit.md) § Deferred
-to 1.3.0, with repros) found these. Each changes answers on valid patterns
-or refuses patterns that compile today, which ADR 0010 keeps out of a patch.
-On 2026-12-05 the user placed them in a 1.3.0 minor, with an ADR that
-amends ADR 0010 where needed.
+Each changes answers or refuses a pattern that compiles, so each needs a minor and the user's word.
 
-Items 1 (group spans after a failed call), 2 (unsupported escapes) and 4
-(strictness) are done: [ADR 0016](../adr/0016-each-flavors-own-escapes-ranges-and-counts.md).
+**Patterns that are not UTF-8.** RE2 refuses one. Here it compiles, and each bad sequence is read as U+FFFD or matched as its
+bytes. (Strict reading of the subject came with the stdlib's decoder in 1.2.3.)
 
-3. **Flavor bugs.**
-   - vim:
-     - very-magic toggles (`\+` `\?` `\=` literal, `<` `>` word bounds);
-     - `^` / `$` as anchors after `\(` / `\|` and before `\)` / `\|`
-       (and anywhere in `\V`);
-     - `\ze` on an untaken branch, and `\ze` before `\zs`;
-     - `\<` / `\>` on Unicode word characters;
-     - multibyte bracket members;
-     - `^*`.
-   - re2: nullable-star extents (`(|a)*`, compile `x*` as `(x+)?` as RE2
-     does).
-   - pcre:
-     - `(?(N)…)` on an open group;
-     - `(?i)` backreferences;
-     - backreferences to a group still open: a path where the group's last
-       end is before its new start fails (since 1.2.4). PCRE2 keeps the
-       previous iteration's capture until the group closes, so
-       `(?:(a|b\1)x)+` over `axbax` is (0,5) there and (0,2) here; this needs
-       its own design note.
-   - bre: `[[.a.]]` / `[[=a=]]`.
+**What the real tools answer differently**, met while [ADR 0016](../adr/0016-each-flavors-own-escapes-ranges-and-counts.md) was
+made (vim 9.2, PCRE2 10.50, RE2 2026-12), and in none of its items:
 
-**Candidate, not yet placed:** refuse a pattern that is not UTF-8, as RE2
-does. It compiles today, each bad sequence read as U+FFFD or matched as its
-bytes. (The other half, strict reading of the subject, came with the stdlib's
-decoder in 1.2.3.)
-
-**Candidate, not yet placed:** two from the 1.2.4 review
-([audit](../audit/2026-12-22-audit.md) § Recorded).
-- re2 reads a non-ASCII bracket member as its bytes, as vim does (item 3 above
-  lists vim's): `^[é]$` matches `ã`, and `^[^é]$` refuses it.
-- pcre accepts a condition on a group that does not exist: `(?(3)a|b)`
-  compiles and takes `b`. PCRE2 refuses the pattern.
-
-**Candidates, not yet placed:** what the real tools answered differently while
-ADR 0016 was made (vim 9.2, PCRE2 10.50, RE2 2026-12), on patterns whose answer
-is 1.2.6's.
-- vim, very magic: a `*` in front (`*a`, `(*a)`) is a star, and a bare `}` is one
-  too. Both are `VIM_E_SYNTAX`.
-- vim: a repeated group that can match empty takes another extent, the vim side of
-  re2's nullable star: `\(b\=\|.\)\+` over `b a` is (0,1) in vim and (0,3) here.
-- vim: `\zs*` compiles; vim refuses it (E888). A `[` with no `]` behind it is a
-  character in vim and `VIM_E_SYNTAX` here.
-- re2 and pcre: `(?i)[[:upper:]]` takes no small letter. RE2 and PCRE2 take both.
-- pcre: a quantifier behind an assertion (`\b?`, `$*`) compiles. PCRE2 refuses it.
+- vim:
+  - `\zs*` and `\ze*` compile. vim refuses them (E888).
+  - A `[` with no `]` behind it is a character in vim and `VIM_E_SYNTAX` here.
+  - `[[:upper:]]` and `[[:lower:]]` take letters past ASCII in vim. Here they are ASCII, as POSIX has them.
+  - `[[.a.]]` and `[[=a=]]` are an a in vim, and with `[=` the accented ones too. Here they are the signs, as in bre until 1.2.6.
+  - `[%--b]` and `[Z-a-[:alpha:]]` are read another way by vim's new engine: a range next to a `-` that is itself.
+  - Loops that can match nothing: 80 of 40,000 patterns full of them still have another extent than in vim's new engine, and a
+    group holds the last round that took something, where vim has the empty one.
+- re2 and pcre:
+  - `(?i)[[:upper:]]` takes no small letter. RE2 and PCRE2 take both.
+  - `(?i)k` does not take the Kelvin sign, nor `(?i)s` the long s, in a bracket neither. RE2 does, and PCRE2 with its UTF
+    option. The sign itself in the pattern takes all three forms.
+- pcre:
+  - A quantifier behind an assertion (`\b?`, `$*`) compiles. PCRE2 refuses it.
+  - `[[.a.]]` and `[[=a=]]` compile as signs. PCRE2 refuses them.
+  - `(?(<n>)…)` in front of the group n is `PCRE_E_BAD_CONDITION`. PCRE2 takes it, as niyama takes a number there.
+  - A loop `X+` whose first round takes nothing goes round once more, which shows only when that round set a group that the body
+    asks for: `(b\1{4}/|)+` ([architecture 006](../architecture/006-a-pcre-group-is-set-when-it-closes.md)).
 
 ## Post-fold extension candidates
 

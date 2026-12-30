@@ -5,7 +5,20 @@
 
 ## Version
 
-**1.2.6** — kriya's three issues of 2026-12-24; pin cyrius 6.8.6, cut 2026-12-29. A patch with one new public name
+**1.3.0** — a pattern means what its flavor means by it, or it is refused; pin cyrius 6.8.7, cut 2026-12-30. A minor: the
+answer-changing findings of the 1.2.1 review ([ADR 0016](../adr/0016-each-flavors-own-escapes-ranges-and-counts.md)).
+⚠ The CHANGELOG lists what is refused now and what answers something else.
+- **All four regex engines:** no groups after a call that finds nothing; an escape that the engine does not have is
+  `*_E_BAD_ESCAPE`; `[z-a]` is refused.
+- **re2 and vim:** a character past ASCII in a bracket is one character; a loop on nothing ends as in RE2 and in vim.
+- **pcre:** a group is set when it closes, `\1` under `(?i)` takes either case, a condition on a missing group is refused.
+- **bre:** a backslash in a bracket is a character; `[[.a.]]` and `[[=a=]]` are an a.
+- **vim:** its own very magic toggles, anchors, braces, `\ze`, and `\<` `\>` past ASCII.
+- **Gates:** tests 1,398 → 2,121 (`tests/flavor_rules.tcyr`), fuzz unchanged. No issue is open.
+
+See CHANGELOG § 1.3.0.
+
+Before it: **1.2.6** — kriya's three issues of 2026-12-24; pin cyrius 6.8.6, cut 2026-12-29. A patch with one new public name
 ([ADR 0015](../adr/0015-gnu-anchors-in-re2-and-lifted-bre-limits.md)); no pattern that compiled answers anything else.
 - **re2:** `RE2_FLAG_GNU_ANCHORS = 2` gives `\<`, `\>`, `` \` `` and `\'` GNU's meaning. ⚠ The caller has to pass it.
 - **bre:** more than nine groups (the first nine capture), counts to 32,767, and `x\{0\}*` compile.
@@ -287,7 +300,7 @@ release-tag dust through the v0.8.0 → v0.9.0 → v1.0 sequence.
 
 ## Toolchain
 
-- **Cyrius pin**: `6.8.6` (in `cyrius.cyml [package].cyrius`).
+- **Cyrius pin**: `6.8.7` (in `cyrius.cyml [package].cyrius`).
   Floor remains `5.8.65` for stdlib `lib/unicode/` per ADR 0008
   (categories at .49, casefold at .50, normalize at .51, codec
   lift at .55, NFKC/NFKD at .60). Bump history: `5.8.42`
@@ -299,7 +312,7 @@ release-tag dust through the v0.8.0 → v0.9.0 → v1.0 sequence.
   → `6.7.18` at v1.2.0 → `6.7.19` at v1.2.2 → `6.7.23` at v1.2.3 (from which
   the bundle on its own needs 6.7.23: its requires block names that
   release's new `lib/unicode/` files) → `6.8.0` at v1.2.4 → `6.8.4` at v1.2.5
-  → `6.8.6` at v1.2.6.
+  → `6.8.6` at v1.2.6 → `6.8.7` at v1.3.0.
   Each matched the installed wrapper at the time, and none required an
   engine source change. niyama adopts no 6.7.x syntax (no `const`,
   `bool`, `loop` or if-expression); only the pin moved.
@@ -383,10 +396,12 @@ release-tag dust through the v0.8.0 → v0.9.0 → v1.0 sequence.
   `_nfa_lit_byte`; since 1.2.1 also `_nfa_publish` (the right-sized copy of
   a compiled program), `_nfa_range_dash`, and the required-literal analysis
   and check (`_nfa_find_lits`, `_nfa_lits_ok`); since 1.2.5 `_nfa_next`, the
-  far half of the first-byte skip. Takes `instr_base` explicitly
+  far half of the first-byte skip; since 1.3.0 `_nfa_nullable` (can a
+  loop's body match nothing) and the brackets' ranges of characters
+  (`_nfa_rng_add`, `_nfa_rng_has`). Takes `instr_base` explicitly
   rather than reading an engine global, which is what makes sharing
   possible. **Must come first** in `[lib] modules` and in every
-  test/fuzz/bench include list — Cyrius is single-pass. ~440 lines.
+  test/fuzz/bench include list — Cyrius is single-pass. ~620 lines.
 - **`src/posix_classes.cyr`** — shared POSIX bracket-class fillers
   + name recognizer (v0.7.0). vim folded onto this module at v0.8.0.
 - **`src/unicode_props.cyr`** — shared `\p{NAME}` / `\P{NAME}`
@@ -396,13 +411,15 @@ release-tag dust through the v0.8.0 → v0.9.0 → v1.0 sequence.
 - **`src/bre.cyr`** — POSIX BRE engine (M1, +`\<\>` and POSIX
   classes from v0.7.0; GNU operators, backreferences and
   leftmost-longest from v1.2.0 — ADR 0013; any number of groups from
-  v1.2.6 — ADR 0015). Two matchers since 1.2.0: a
+  v1.2.6 — ADR 0015; `[.a.]` and `[=a=]` from v1.3.0 — ADR 0016). Two
+  matchers since 1.2.0: a
   single-pass Pike VM, and a step-limited backtracker over an explicit
   stack for patterns with a backreference.
 - **`src/re2.cyr`** — RE2-flavor linear-time engine (M2, +named
   captures + inline flags from v0.7.0; +`\p{L}` + multi-byte
   literals + `(?i)` Unicode upgrade from v0.8.0; single-pass search and
-  `RE2_FLAG_LONGEST` from v1.2.0; `RE2_FLAG_GNU_ANCHORS` from v1.2.6).
+  `RE2_FLAG_LONGEST` from v1.2.0; `RE2_FLAG_GNU_ANCHORS` from v1.2.6;
+  characters past ASCII in brackets from v1.3.0).
   Pike NFA, codepoint-stepped matcher
   loop.
 - **`src/pcre.cyr`** — PCRE-light backtracking engine (M3,
@@ -410,23 +427,26 @@ release-tag dust through the v0.8.0 → v0.9.0 → v1.0 sequence.
   / callouts from v0.7.0; +`\p{L}` / `(?i)` Unicode / fixed-width
   lookbehind / recursion from v0.8.0; the matcher iterates over an
   explicit heap backtrack stack, with empty-iteration and recursion-loop
-  rules, from v1.1.0 — ADR 0012).
+  rules, from v1.1.0 — ADR 0012; a group that can be asked for while it is
+  open is set when it closes, from v1.3.0 — architecture note 006).
 - **`src/fuzzy.cyr`** — Levenshtein edit-distance engine (M3.5,
   +Unicode NFD + exact-start recovery from v0.8.0; NFD on fixed buffers,
   byte-identical to stdlib `str_normalize`, from v1.2.1).
 - **`src/vim.cyr`** — vim/cyim flavor engine (M4, +`\p{L}` +
   multi-byte literals + posix_classes refactor from v0.8.0; single-pass
-  search from v1.2.1). Pike NFA, codepoint-stepped matcher loop.
+  search from v1.2.1; vim's rules for very magic, anchors, braces, words
+  past ASCII and brackets from v1.3.0 — ADR 0016). Pike NFA,
+  codepoint-stepped matcher loop.
 
 ## Engines shipped
 
 | Engine | Status | ABI prefix | Algorithm | Notes |
 |---|---|---|---|---|
-| **bre** | ✅ v1.2.0 (M1 + v0.7.0 catch-up + ADR 0013) | `niyama_bre_*` | Pike NFA; backtracker for backreference patterns | POSIX BRE (ADR 0002). v0.7.0 adds GNU `\<\>` boundaries + POSIX bracket classes (ADR 0007). v1.2.0: GNU operators, backreferences, leftmost-longest, single-pass search (ADR 0013). v1.2.6: more than nine groups, counts to 32,767 (ADR 0015). |
-| **re2** | ✅ v0.8.0 (M2 + M4.5 complete) | `niyama_re2_*` | Pike NFA, codepoint-stepped | ERE + linear-time guarantee at API (per ADR 0003). v0.7.0: named captures, inline flags, strict `^/$/.` defaults. v0.8.0: `\p{L}` Unicode props, multi-byte literal patterns, `(?i)` Unicode case-fold (ADR 0008). v1.2.0: single-pass search (the guarantee now holds for search too), `RE2_FLAG_LONGEST` (ADR 0013). v1.2.6: `RE2_FLAG_GNU_ANCHORS` (ADR 0015). |
-| **pcre** | ✅ v0.8.0 (M3 + M4.5 complete) | `niyama_pcre_*` | Backtracking | Perl-compat (per ADR 0004). Step-limit bound; explicit heap backtrack stack since v1.1.0 (ADR 0012). v0.7.0: POSIX classes, inline flags, `\K`, branch-reset, conditional, callouts. v0.8.0: `\p{L}`, `(?i)` Unicode, fixed-width lookbehind, recursion `(?R)` / `(?P>NAME)` (ADR 0008). |
+| **bre** | ✅ v1.2.0 (M1 + v0.7.0 catch-up + ADR 0013) | `niyama_bre_*` | Pike NFA; backtracker for backreference patterns | POSIX BRE (ADR 0002). v0.7.0 adds GNU `\<\>` boundaries + POSIX bracket classes (ADR 0007). v1.2.0: GNU operators, backreferences, leftmost-longest, single-pass search (ADR 0013). v1.2.6: more than nine groups, counts to 32,767 (ADR 0015). v1.3.0: collating symbols, a backslash in a bracket is a character (ADR 0016). |
+| **re2** | ✅ v0.8.0 (M2 + M4.5 complete) | `niyama_re2_*` | Pike NFA, codepoint-stepped | ERE + linear-time guarantee at API (per ADR 0003). v0.7.0: named captures, inline flags, strict `^/$/.` defaults. v0.8.0: `\p{L}` Unicode props, multi-byte literal patterns, `(?i)` Unicode case-fold (ADR 0008). v1.2.0: single-pass search (the guarantee now holds for search too), `RE2_FLAG_LONGEST` (ADR 0013). v1.2.6: `RE2_FLAG_GNU_ANCHORS` (ADR 0015). v1.3.0: characters past ASCII in brackets, RE2's empty loops (ADR 0016). |
+| **pcre** | ✅ v0.8.0 (M3 + M4.5 complete) | `niyama_pcre_*` | Backtracking | Perl-compat (per ADR 0004). Step-limit bound; explicit heap backtrack stack since v1.1.0 (ADR 0012). v0.7.0: POSIX classes, inline flags, `\K`, branch-reset, conditional, callouts. v0.8.0: `\p{L}`, `(?i)` Unicode, fixed-width lookbehind, recursion `(?R)` / `(?P>NAME)` (ADR 0008). v1.3.0: `\1` inside its group, `\1` under `(?i)` (ADR 0016). |
 | **fuzzy** | ✅ v0.8.0 (M3.5 + M4.5 complete) | `niyama_fuzzy_*` | Levenshtein DP | Edit-distance, three match modes (per ADR 0005). v0.8.0: `FUZZY_FLAG_UNICODE_NFD`, exact start-position recovery via reverse-DP. |
-| **vim** | ✅ v0.8.0 (M4 + M4.5 complete) | `niyama_vim_*` | Pike NFA, codepoint-stepped | vim/cyim flavor, 4 magicness modes (per ADR 0006). v0.8.0: `\p{L}` Unicode props, multi-byte literal patterns, POSIX-class code folded onto `src/posix_classes.cyr`. v1.2.1: single-pass search, codepoint-boundary seeds (ADR 0014). |
+| **vim** | ✅ v0.8.0 (M4 + M4.5 complete) | `niyama_vim_*` | Pike NFA, codepoint-stepped | vim/cyim flavor, 4 magicness modes (per ADR 0006). v0.8.0: `\p{L}` Unicode props, multi-byte literal patterns, POSIX-class code folded onto `src/posix_classes.cyr`. v1.2.1: single-pass search, codepoint-boundary seeds (ADR 0014). v1.3.0: vim's rules for very magic, anchors, braces, `\ze`, words and brackets past ASCII (ADR 0016). |
 
 ## Engine-selection guidance for consumers
 
@@ -464,7 +484,8 @@ Per ADR 0010 (Surface freeze) + the v0.9.0 review remainders:
   not supported. Script properties `\p{Greek}`, `\p{Cyrillic}` not
   supported (different table, post-fold candidate). Block properties
   `\p{InGreek}` not supported.
-- **Absolute anchors `\A` / `\z` / `\Z` not implemented** (G4).
+- **Absolute anchors `\A` / `\z` / `\Z` not implemented** (G4); refused
+  since 1.3.0 (`*_E_BAD_ESCAPE`), they were letters.
   niyama's `^` and `$` are strict-by-default in re2/pcre (per
   v0.7.0): `^` matches only at pos 0, `$` only at pos len, both
   unaffected by `\n` unless `(?m)` is set. This makes `^/$` (default)
@@ -491,14 +512,14 @@ Per ADR 0010 (Surface freeze) + the v0.9.0 review remainders:
   `\([0-9]\)\1` over 400,000 `a` + `77` answers -1 with `BRE_E_STEP_LIMIT`.
   It fails closed and says so; raise it with `niyama_bre_set_step_limit`.
 - **re2 without `RE2_FLAG_GNU_ANCHORS` reads `\<` as `<`**, with no error,
-  until § 1.3.0 refuses unknown escapes. A consumer that takes GNU's ERE has
-  to pass the flag.
+  as RE2 does. A consumer that takes GNU's ERE has to pass the flag.
+- **bre refuses `\d` and every other letter that is no escape of its own**
+  (v1.3.0), where GNU grep reads the letter and warns. A consumer that wants
+  that drops the backslash itself when it gets `BRE_E_BAD_ESCAPE`.
+- **What vim, RE2 and PCRE2 answer differently still** is in the roadmap,
+  § Candidates.
 - **A bre group past the ninth is not reported** (v1.2.6): `group_start`
   answers -1 for it, as for a group that did not take part.
-- **The review's answer-changing findings are open until 1.3.0**: stale
-  group spans after a failed call, unsupported escapes read as literals,
-  the flavor bugs and the strictness gaps in roadmap § 1.3.0 and the 1.2.1
-  audit.
 
 ## Fold-ready artifact
 
@@ -522,16 +543,21 @@ Per ADR 0010 (Surface freeze) + the v0.9.0 review remainders:
   `lib/unicode/{categories,casefold,normalize}.cyr` (and, through 1.2.0,
   `lib/str.cyr`).
   ADR 0010 locks its public symbol set.
-- **Fold copy.** cyrius 6.8.6 vendors niyama **1.2.5** as
-  `lib/niyama.cyr`. 1.2.6 reaches it on cyrius's next refold from the tag.
+- **Fold copy.** cyrius 6.8.7 vendors niyama **1.2.6** as
+  `lib/niyama.cyr`. 1.3.0 reaches it on cyrius's next refold from the tag.
   cyrius's folds-parity gate compiles the fold for agnos.
 
 ## Tests
 
 - `tests/niyama_raw_include.tcyr` — raw-include check of the bundle (3
   assertions, v1.0.13).
-- `tests/niyama.tcyr` — **cross-engine invariants** (40 assertions,
-  was a 2-assertion scaffold). Pins the assumptions no single-engine suite
+- **`tests/flavor_rules.tcyr`** — 396 assertions (v1.3.0): the rules of each
+  flavor (ADR 0016 § 5). A row is a pattern, a subject and the whole answer, the
+  match and every group, as the flavor's own tool gives it. A few rows are
+  niyama's own by design; they say so.
+- `tests/niyama.tcyr` — **cross-engine invariants** (365 assertions,
+  v1.3.0: +325 — groups after a miss, the escapes of each engine and mode,
+  brackets, ranges, counts; it was a 2-assertion scaffold). Pins the assumptions no single-engine suite
   can see: every engine's `OP_JMP`/`OP_SPLIT` must equal `NFA_OP_JMP`/
   `NFA_OP_SPLIT` (the shared relocation code identifies branches by those
   numbers, so renumbering an engine would silently emit a corrupt program),
@@ -547,11 +573,12 @@ Per ADR 0010 (Surface freeze) + the v0.9.0 review remainders:
 - **`tests/re2.tcyr`** — 290 RE2 assertions (v1.0.9: +24; v1.2.0: +39 —
   `RE2_FLAG_LONGEST`, the single-pass search, codepoint-boundary seeds;
   v1.2.1: +25; v1.2.4: +2; v1.2.6: +25 — `RE2_FLAG_GNU_ANCHORS`).
-- **`tests/pcre.tcyr`** — 372 PCRE assertions (v1.0.9: +19; v1.1.0:
+- **`tests/pcre.tcyr`** — 374 PCRE assertions (v1.0.9: +19; v1.1.0:
   +68 — long subjects, empty iterations, recursion loops, the stack
   ceiling, no per-call allocation; v1.2.1: +16; v1.2.4: +58 — loop slots,
   nested conditionals, calls into counted and `{0}` groups, open-group
-  backreferences, the step budget; v1.2.6: +5 — the charge of a compare).
+  backreferences, the step budget; v1.2.6: +5 — the charge of a compare;
+  v1.3.0: +2).
 - **`tests/fuzzy.tcyr`** — 83 fuzzy assertions (v1.0.9: +13; v1.2.1: +11;
   v1.2.4: +2).
 - **`tests/vim.tcyr`** — 171 vim assertions (v1.0.9: +13; v1.2.1: +47 —
@@ -576,16 +603,16 @@ Per ADR 0010 (Surface freeze) + the v0.9.0 review remainders:
   stdlib does not expose. 6 runnable bench harnesses total.
 - **`fuzz/{bre,re2,pcre,fuzzy,vim}.fcyr`** — per-engine fuzz harnesses.
 
-Aggregate: `cyrius test` reports **11 files (10 `.tcyr` plus the
-`[build].test` entry), 1,398 assertions**, all passing on x86_64, and on
-aarch64 and riscv64 under qemu (v1.2.6; v1.2.5's 1,340 passed on aarch64,
+Aggregate: `cyrius test` reports **12 files (11 `.tcyr` plus the
+`[build].test` entry), 2,121 assertions**, all passing on x86_64, and on
+aarch64 and riscv64 under qemu (v1.3.0; v1.2.5's 1,340 passed on aarch64,
 riscv64, macOS and Windows hardware too). The history is 661
 at v1.0.8 → 741 at v1.0.9 (the P(-1) regression coverage) → 773 at
 v1.0.10 (the cross-engine invariant suite) → 776 at v1.0.13
 (`tests/niyama_raw_include.tcyr`) → 844 at v1.1.0 (the pcre backtrack
 stack) → 1,031 at v1.2.0 (ADR 0013) → 1,157 at v1.2.1 (the P(-1) sweep)
 → 1,171 at v1.2.2 → 1,214 at v1.2.3 → 1,297 at v1.2.4 → 1,340 at v1.2.5
-→ 1,398 at v1.2.6.
+→ 1,398 at v1.2.6 → 2,121 at v1.3.0.
 
 **Correction (v1.0.12):** v1.0.9 and v1.0.10 recorded 747 and 779. The
 per-file counts above were right; the aggregates also added the
@@ -602,7 +629,8 @@ against a per-offset run; bre's Pike VM against its backtracker; re2's two
 modes), and since v1.2.1 vim does too (all four modes) and fuzzy checks its
 NFD against stdlib `str_normalize`. Since v1.2.4 pcre checks 3,000 random
 well-formed nested patterns for ordered spans, an honest step count and a
-stable start. They assert only on a mismatch, so they add coverage, not
+stable start; since v1.3.0 one in four is under `(?i)`, and re2's and vim's
+patterns have brackets with characters past ASCII and loops on nothing. They assert only on a mismatch, so they add coverage, not
 assertions.
 
 Bench history captured in [`../benchmarks.md`](../benchmarks.md).
@@ -644,9 +672,8 @@ at cyrius v5.9.0 (ADR 0011). Going forward:
    surface changes (ADR 0010; 1.2.6 is an exception, ADR 0015). Each tag reaches cyrius stdlib's
    `lib/niyama.cyr` on its next refold.
 2. **v1.x minors** — additive surface or changed answers a consumer needs,
-   each with an ADR (1.1.0: ADR 0012; 1.2.0: ADR 0013); cyrius re-vendors
-   from the tag the same way. **1.3.0** is the 1.2.1 review's
-   answer-changing fixes (roadmap § 1.3.0).
+   each with an ADR (1.1.0: ADR 0012; 1.2.0: ADR 0013; 1.3.0: ADR 0016);
+   cyrius re-vendors from the tag the same way.
 3. **Post-fold extensions** — additive-only, with no niyama-side
    consumer. The pinned candidates are vim backref (ADR 0009), fuzzy
    `_search_at`, long Unicode property names and full `(?i)` case

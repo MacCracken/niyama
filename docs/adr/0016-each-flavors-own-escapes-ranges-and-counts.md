@@ -210,9 +210,9 @@ A pattern that was refused before can have another code: what comes first in it 
   - `[\w]` in vim has to be written `\w`, or `[0-9A-Za-z_]`.
 - **Neutral**
   - The escapes that are refused can be added later. Nothing that compiles will change its meaning by it.
-  - A compile takes up to 7 % more instructions where it has a loop ([benchmarks](../benchmarks.md) § v1.3.0). A search costs what
-    it did, but for vim's `\<` and `\>`, about five instructions a byte. A call that finds nothing right behind one that did
-    takes about 320 more, to clear the groups.
+  - A compile takes up to 8 % more instructions where it has a loop, and 25 % for a `(?i)` bracket with characters past ASCII
+    ([benchmarks](../benchmarks.md) § v1.3.0). A search costs what it did, but for vim's `\<` and `\>` in text past ASCII. A call
+    that finds nothing right behind one that did takes about 320 more, to clear the groups.
   - Five opcodes are new, at the next free numbers and private: re2 20 and 21, vim 17 and 18 (a bracket with characters past
     ASCII), pcre 31 (the end of a group that can be asked for while it is open).
 

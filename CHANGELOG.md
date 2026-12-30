@@ -4,6 +4,178 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [1.3.0] — 2026-12-30
+
+A pattern means in each engine what its flavor means by it, or it is refused. This minor takes the findings of the 1.2.1
+review that change answers. The user placed them here on 2026-12-05.
+[ADR 0016](docs/adr/0016-each-flavors-own-escapes-ranges-and-counts.md) has the rules and the reasons. **Pin: cyrius 6.8.7**
+(was 6.8.6), a released cyrius.
+
+⚠ **Read the two lists below before you take this release.** A pattern in the first list no longer compiles, and one in the
+second finds something else. Where a flavor has a tool, the new answer is the tool's: RE2, PCRE2 10.50, GNU grep 3.12 and sed
+4.10, and vim 9.2 were asked.
+
+### Breaking: refused now
+
+Each of these compiled in 1.2.6. The four `*_E_BAD_ESCAPE` codes are new.
+
+- **An escape that the engine does not have** is `BRE_E_BAD_ESCAPE` (7), `RE2_E_BAD_ESCAPE` (10), `PCRE_E_BAD_ESCAPE` (13) or
+  `VIM_E_BAD_ESCAPE` (6). It was the character behind the backslash. ADR 0016 has the table of all escapes.
+  - bre: a backslash before a letter that is none of `n r t a f v w W s S b B`. `\d` was a d, `\x41` was `x41`.
+  - re2: `^/admin\z` found `/adminz`. `\A`, `\x41`, `\Q.\E`, `\C`, and `[\p{L}]`.
+  - pcre: `\A`, `\z`, `\Z`, `\x41`, `\R`, `\h`, `\e`, `\Q..\E`, `\k<n>` and `\g1` were letters, and `\v` a vertical tab. `(a)\10` was
+    group 1 and a 0.
+  - bre, re2, pcre: `\012` was NUL and 12.
+  - vim: `\a`, `\f`, `\v` and `\0` were BEL, form feed, vertical tab and NUL. `\@=`, `\&`, `\%[]`, `\_s`, `\e`, `\c`, `~` and
+    every other letter were the characters; in very magic a bare `@`, `&`, `%` and `~`.
+  - vim, in a bracket: a letter or a digit, but for `\n`, `\r` and `\t`. `[\w]`, `[\d]` and `[\s]` were the classes; vim has none
+    there.
+- **A range that is none** is `*_E_SYNTAX`. `[z-a]` was empty, in all four engines. In re2 and vim a range goes by characters
+  now, so `[ω-α]` is refused too; it was a set of bytes. In bre and pcre `[[:digit:]-z]` and `[A-[:digit:]]`, in pcre `[\d-z]`, in bre `[a-c-e]`. `[a-\d]` was
+  `[a-d]` in re2, pcre and vim, and is a bad escape.
+- **An open count past 1,000**, `a{1001,}`, in re2, pcre and vim (`*_E_TOO_LARGE`).
+- **More than 4,096 characters and ranges past ASCII** in the brackets of one pattern, in re2 and vim (`*_E_TOO_LARGE`).
+- **vim: a second quantifier behind the first** (`a**`, `a*\{2}`), and one with nothing in front of it (`\+a`; `=a` in very magic),
+  are `VIM_E_SYNTAX`. Each was a character.
+- **pcre: a condition on a group that the pattern does not have**, `(?(3)a|b)`, is `PCRE_E_BAD_CONDITION`. It took `b`.
+- **bre: `[.` or `[=` in a bracket with anything but one byte between it and its end**: `[[.ab.]]`, `[[.space.]]`, `[[.a]`, `[a[=]`
+  are `BRE_E_SYNTAX`. They were characters.
+- A pattern that was refused can have another code: the first thing that is wrong in it gives it.
+
+### Breaking: answers something else
+
+| Engine | Pattern | Subject | 1.2.6 | 1.3.0 |
+|---|---|---|---|---|
+| all four | groups after a search that finds nothing | | the match before | -1 |
+| bre | `[^\/]*$` | `a\b/c\d` | (4,7) | (6,7) |
+| bre | `[\n]` | | a newline | a backslash or an n |
+| bre | `[a\]]` | | an a or a ] | an a or a backslash, then a ] |
+| bre | `[[.a.]]` | `x[.a]` | (3,5) | (3,4) |
+| bre | `[[=a=]]` | `x=a` | none | (2,3) |
+| re2 | `(\|a)*` | `aa` | (0,2) | (0,0) |
+| re2, vim | `^[é]$` | `ã` | (0,2) | none |
+| re2, vim | `^[^é]$` | `ã` | none | (0,2) |
+| re2, vim | `[α-ω]` | `Ω` | (0,2) | none |
+| pcre | `(?i)(a)\1` | `aA` | none | (0,2) |
+| pcre | `(a(?(1)b\|c))` | `ac` | none | (0,2) |
+| pcre | `(a(?(1)b\|c))` | `ab` | (0,2) | none |
+| pcre | `(?:(a\|b\1)x)+` | `axbax` | (0,2) | (0,5) |
+| vim | `[\.]` | | a dot | a backslash or a dot |
+| vim | `xa\{-,2}$` | `xaaaa` | (0,5) | none |
+| vim | `x\\|^b` | `ba` | none | (0,1) |
+| vim | `\(a$\)` | `ba` | none | (1,2) |
+| vim | `a\n^b` | `a`, newline, `b` | none | (0,3) |
+| vim | `^*` | `*` | (0,0) | (0,1) |
+| vim | `a\\|b\zec` | `a` | (0,-1) | (0,1) |
+| vim | `a\zeb\zsc` | `abc` | (2,1) | (2,2) |
+| vim | `\<é` | `é` | none | (0,2) |
+| vim | `caf\>` | `café` | (0,3) | none |
+| vim | `\(\\|a\)*` | `aa` | (0,2) | (0,0) |
+| vim, very magic | `a\+` | `aa+` | (0,2) | (1,3) |
+| vim, very magic | `<foo>` | `a foo` | none | (2,5) |
+| vim, very magic | `\<foo\>` | `foo <foo>` | (0,3) | (4,9) |
+| vim, very magic | `a^*` | `a*` | (0,1) | none |
+| vim, very nomagic | `a\$b` | `a$b` | (0,3) | none |
+
+The rules behind the rows:
+
+- **A call that finds nothing leaves no groups.** `_group_start` and `_group_end` answer -1 in bre, re2, pcre and vim, also after
+  a bad `from` or `len` and when the budget runs out.
+- **A backslash in a bracket is a character**, in bre always, in vim before a sign other than `\ ] ^ -`.
+- **A character past ASCII in a bracket is one character** in re2 and vim, and a range goes by characters. They were bytes.
+  Under `(?i)` every form of the letter is one in re2: `[σ]` takes `ς` and `Σ`. In bre and pcre they are bytes still, as in
+  PCRE2 without its UTF option.
+- **re2: a star on a body that can match nothing** is `(x+)?`, as RE2 compiles it. **vim: a round that took nothing ends its loop**, as
+  in vim's new engine.
+- **pcre: a group is set when it closes.** `\1` inside group 1 is the text of the round before, and a condition inside it asks for
+  that round. **A backreference under `(?i)`** finds its text in either case.
+- **bre: `[.a.]` and `[=a=]`** in a bracket are the character a.
+- **vim: `^` and `$` are anchors at the ends of a branch** and beside a `\n`, not at the ends of the pattern alone; as `\^` and `\$` in
+  very nomagic anywhere. **A `*` in front, or behind an anchor `^`, is a star.**
+- **vim, very magic: a bare `<` and `>` are the ends of a word**, and `\<`, `\>`, `\+`, `\?` and `\=` the characters.
+- **vim: `\<` and `\>` know words past ASCII**: letters, marks and numbers, and Han, Hiragana, Katakana and Hangul each a word of its
+  own. vim also takes emoji and some 5,000 signs for word characters; niyama does not.
+- **vim: a match has an end on a path that met no `\ze`**, and none ends before it starts.
+
+### What to do when you take it
+
+- **Your own patterns:** compile each once and look for a 0. `*_last_error()` says why. In place of `\A` and `\z` in re2 and pcre
+  write `^` and `$` (without `(?m)` they are the same); for `\d` in bre `[0-9]`; for `[\w]` in vim `\w`, or `[0-9A-Za-z_]`; for `\x41` the character.
+- **Patterns that a user types:** report `*_E_BAD_ESCAPE` as what it is, an escape that this engine does not have.
+- **A `grep -G` on bre** that wants GNU's reading of `\d`, a d with a warning, takes the backslash away when it gets
+  `BRE_E_BAD_ESCAPE`.
+- **Text that is quoted for a pattern:** a quoter that puts a backslash before letters and digits too does not work any more.
+  In a bre bracket a backslash is a character, so quote nothing there.
+- **Code that reads groups after a search that answered -1** gets -1.
+
+### Compiles now
+
+- vim: `a\{2,3}` with a plain `}`, `a\{}`, `a\{,}`, `a\{,3}`, and `a\{3,2}`, which is `a\{2,3}`. In very magic `*a`, `(*a)`, `a}` and
+  `\{2}`, each sign a character.
+- bre and re2: a few brackets that were cut at the wrong place, as `[è-ñ-[:alpha:]]` in re2 and `[a[...]\20]` in bre.
+
+### Added
+
+- `BRE_E_BAD_ESCAPE = 7`, `RE2_E_BAD_ESCAPE = 10`, `PCRE_E_BAD_ESCAPE = 13`, `VIM_E_BAD_ESCAPE = 6`. No other public name is new.
+
+### Unchanged
+
+- re2 without `RE2_FLAG_GNU_ANCHORS` reads `\<`, `\>`, `` \` `` and `\'` as the characters, as RE2 does. The roadmap had them among the
+  refused.
+- No public name is gone. Budgets, limits and the header layouts are 1.2.6's.
+
+### Changed
+
+- Pin cyrius 6.8.6 → 6.8.7; `lib/` re-vendored, `cyrius deps --verify` clean (39 files). Before any source change the suite and
+  the fuzz harnesses passed on it with no warning, and the bundle regenerated byte for byte.
+- `x{n,}` is n copies with a `+` on the last in re2 and vim. It was a copy more with a `*` on it.
+- [Architecture 006](docs/architecture/006-a-pcre-group-is-set-when-it-closes.md) is new: the design note for pcre's open groups.
+
+### Tests / fuzz
+
+- `cyrius test`: **1,398 → 2,121** assertions. `tests/flavor_rules.tcyr` is new (396): a row is a pattern, a subject and the
+  whole answer, the match and every group, as the flavor's own tool gives it. `tests/niyama.tcyr` 40 → 365: every printable
+  character behind a backslash, outside and inside a bracket, in each engine and mode.
+- **Against 1.2.6**: 801,000 random patterns on 12 subjects each, every group and error code: bre 48,000, re2 285,000, pcre
+  180,000, vim 288,000. 590,878 are the same. Every other one is in a class of the lists above, none is unexplained.
+
+  | | bre | re2 | pcre | vim |
+  |---|--:|--:|--:|--:|
+  | the same | 36,805 | 240,293 | 146,708 | 167,072 |
+  | refused now | 9,285 | 33,264 | 28,669 | 49,887 |
+  | answers something else | 1,328 | 3,850 | 308 | 9,834 |
+  | compiles now | 7 | 41 | 0 | 42,050 |
+  | refused, with another code | 575 | 7,552 | 4,315 | 19,157 |
+
+- **Against the tools**, the same patterns: of the 15,129 that answer something else and could be asked, 14,224 are now the
+  tool's to the last group. The other 905 are mostly three things, none of them new: a quantifier that vim or PCRE2 refuses,
+  what a group holds after an empty round in vim, and a `(?i)` that ends with its group in PCRE2 and with the pattern here
+  (ADR 0007). RE2 was asked as release 2026-12, vim's answer is its new engine's. RE2 does not agree with itself on `a(?:|b+)*`: it finds (0,3) in `abb`, and (0,1) with a `^` in
+  front; niyama says (0,1), as Perl does.
+- Beside those: 5,858 letters under `(?i)` alone in a bracket and 40,000 brackets of ranges in re2, `\<` and `\>` beside 43,292
+  characters in vim, and 60,000 patterns full of groups that name themselves in pcre. 5,843 of the last had another answer than
+  PCRE2's in 1.2.6, and 100 have now.
+- 118 faults were planted in the new code. 113 turn the suite red, and 5 change no answer.
+- `cyrius fuzz`: 1,729, unchanged; the harnesses make the new shapes too.
+- The suite passes on x86_64, on aarch64 and riscv64 under qemu, and on cx (cxvm); it builds for Windows and agnos with no
+  warning.
+
+### Bench
+
+Counted in instructions: [docs/benchmarks.md](docs/benchmarks.md) § v1.3.0 has the tables. niyama's own bench: bre +0.04 %, re2
++0.14 %, pcre −0.32 %, fuzzy 0.00 %, vim +1.57 %. A compile takes up to 8 % more where the pattern has a loop. A search costs
+what it did, but for vim's `\<` and `\>` (+1.5 % in English text, 2.5 times as much in Russian, where no word began before) and
+a bracket with characters past ASCII (+10 % in re2).
+
+### ABI summary
+
+- Error codes: bre 0–7, re2 0–10, pcre 0–13, vim 0–6; each new one is the next free number.
+- Opcodes: the frozen ones are 1.2.6's. Five are new and private: re2 20 and 21, vim 17 and 18 (a bracket with characters past
+  ASCII), pcre 31 (the end of a group that can be asked for while it is open). `PCRE_OP_BACKREF` has bit 16 for `(?i)`, and
+  vim's SPLIT bit 8 for a loop that can match nothing.
+- A compiled pattern has a list of ranges behind its literal block when a bracket needs one, 8 bytes each. Reserved codes and
+  slots are what they were.
+
 ## [1.2.6] — 2026-12-29
 
 The three issues kriya filed on 2026-12-24. re2 can read GNU's `\<` and `\>`, bre takes patterns it refused, and the step

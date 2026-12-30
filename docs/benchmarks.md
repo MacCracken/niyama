@@ -1065,3 +1065,48 @@ niyama's own harnesses, the whole program, median of three:
 | pcre | 24,482.8 → 24,483.4 (0.00 %) |
 | fuzzy | 12,969.5 → 12,969.5 |
 | vim | 1,930.4 → 1,930.4 |
+
+## v1.3.0 — the rules of each flavor (instructions, 1.2.6 against 1.3.0)
+
+**Date**: 2026-12-30
+**Cyrius**: 6.8.7, both sides
+**Host**: x86_64 Linux
+
+`perf stat -e instructions:u`, on a box shared with other builds. niyama's own harnesses, the whole program, median of
+three:
+
+| Harness | 1.2.6 → 1.3.0, millions |
+|---|---|
+| bre | 1,522.4 → 1,522.9 (+0.04 %) |
+| re2 | 3,161.1 → 3,165.5 (+0.14 %) |
+| pcre | 14,190.8 → 14,145.9 (−0.32 %) |
+| fuzzy | 7,866.6 → 7,866.5 (0.00 %) |
+| vim | 1,298.0 → 1,318.5 (+1.57 %) |
+
+One pattern at a time, in instructions. A compile is 4,000 of them less 2,000, a search 600 less 300, both over the count.
+The subject is an English line of 498 bytes, or a Russian one of 484. Nothing is found in either.
+
+| Engine | Pattern | Compile | Search |
+|---|---|---|---|
+| bre | `[a-z]*@` | 6,116 → 6,146 (+0.5 %) | 27,211 → 27,194 (−0.1 %) |
+| re2 | `foo` | 8,698 → 8,697 (0.0 %) | 33,113 → 33,113 (0.0 %) |
+| re2 | `[a-z]+[@#]` | 12,390 → 12,744 (+2.9 %) | 423,709 → 423,713 (0.0 %) |
+| re2 | `(\w*)*[9#]x` | 17,215 → 18,227 (+5.9 %) | 793,072 → 824,014 (+3.9 %) |
+| re2 | `a{2,}` | 9,698 → 8,944 (−7.8 %) | 59,981 → 59,985 (0.0 %) |
+| re2 | `[а-я]+[@#]`, Russian | 13,323 → 11,434 (−14 %) | 271,039 → 297,034 (+9.6 %) |
+| re2 | `(?i)[а-я]+[@#]`, Russian | 14,191 → 17,711 (+25 %) | 271,039 → 297,034 (+9.6 %) |
+| pcre | `(\w+) \1x` | 13,348 → 13,730 (+2.9 %) | 1,008,896 → 1,003,218 (−0.6 %) |
+| pcre | `(?i)(\w+) \1x` | 13,849 → 14,231 (+2.8 %) | 1,017,464 → 1,028,610 (+1.1 %) |
+| pcre | `(?:(a\|b\1)x)+z` | 12,040 → 12,995 (+7.9 %) | 571,780 → 568,302 (−0.6 %) |
+| vim | `foo` | 3,338 → 3,377 (+1.2 %) | 33,193 → 33,219 (+0.1 %) |
+| vim | `[a-z]\+[@#]` | 6,706 → 6,858 (+2.3 %) | 414,119 → 420,431 (+1.5 %) |
+| vim | `\(\w*\)*[9#]x` | 12,341 → 12,831 (+4.0 %) | 760,135 → 810,425 (+6.6 %) |
+| vim | `\<foo\>` | 4,644 → 4,777 (+2.9 %) | 54,765 → 55,575 (+1.5 %) |
+| vim | `\<лис\>`, Russian | 4,844 → 4,977 (+2.7 %) | 154,905 → 379,832 (+145 %) |
+| vim | `[а-я]\+[@#]`, Russian | 7,475 → 6,056 (−19 %) | 265,619 → 279,181 (+5.1 %) |
+
+- **A compile looks at the body of each loop** to see whether it can match nothing. That is what the loops above pay for.
+- **`\<` and `\>` in vim ask for the character on each side**, not for the byte. In Russian text no word began anywhere before;
+  now each letter is looked up.
+- **A bracket with characters past ASCII** looks through its ranges. The two answers are not the same: 1.2.6 went by bytes.
+- What a pattern asks for that is none of this costs what it did.

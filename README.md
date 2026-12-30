@@ -15,9 +15,10 @@ fit the universal-floor case Cyrius stdlib already covers.
 
 **v1.x — fold-maintenance.** All five engines have shipped, and the
 public surface is frozen (ADR 0010). niyama has been folded into cyrius
-stdlib (ADR 0011), so this repo carries bug fixes, hardening, and
-toolchain bumps. For the live version, toolchain pin, and test counts,
-see [`docs/development/state.md`](docs/development/state.md). For open
+stdlib (ADR 0011), so this repo carries bug fixes, hardening,
+toolchain bumps, and now and then a minor. For the live version,
+toolchain pin, and test counts, see
+[`docs/development/state.md`](docs/development/state.md). For open
 work, see [`docs/development/roadmap.md`](docs/development/roadmap.md).
 
 ## Engines
@@ -39,6 +40,14 @@ with its own error code; none is silently degraded:
   fails closed with `BRE_E_STEP_LIMIT`; every other bre pattern stays
   linear-time. For Perl-style backrefs use **pcre**, bounded with
   `niyama_pcre_set_step_limit()` when the pattern is untrusted.
+
+Since 1.3.0, a pattern means in each engine what its flavor means by it,
+or it does not compile. An escape that an engine does not have is
+refused; it was the character behind the backslash, so `^/admin\z` in
+re2 matched `/adminz`. [ADR 0016](docs/adr/0016-each-flavors-own-escapes-ranges-and-counts.md)
+has the escapes and the rules, and the [CHANGELOG](CHANGELOG.md) lists
+every pattern that is refused now or finds something else. Read it
+before you upgrade.
 
 Since 1.2.0, a bre or re2 search is one linear pass over the subject.
 Through 1.1.0 it restarted at every start offset, so it was quadratic in
