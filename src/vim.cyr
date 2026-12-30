@@ -67,6 +67,10 @@ var VIM_OP_UCHAR      = 14;     # codepoint literal — match cp == stored
 # BRE_OP_WORDBEGIN / BRE_OP_WORDEND, which bre has had since v0.7.0.
 var VIM_OP_WORDBEGIN  = 15;     # \< — left is non-word, right is word
 var VIM_OP_WORDEND    = 16;     # \> — left is word, right is non-word
+# 1.3.0 — a bracket with characters past ASCII in it, as re2's (ADR 0016 § 5): CLASS and NCLASS with ranges beside the
+# bitmap, which word1 names (_nfa_rng).
+var _VIM_OP_UCLASS    = 17;
+var _VIM_OP_NUCLASS   = 18;
 
 var VIM_NFA_HEADER_SIZE = 216;
 var VIM_OFF_INSTR_COUNT = 0;
@@ -517,13 +521,18 @@ fn _vim_lit_byte(): i64 {
     return c;
 }
 
-# The byte at _vim_pos in a bracket. vim's rule (`:help /\]`): a backslash is an escape before `\` `]` `^` `-` and
-# before the letters `bdertnoUux`, and a character of its own before anything else, so `[^\/]` leaves out both. Of the
-# letters niyama has `\n` `\r` `\t`. A backslash and any other letter or digit is refused (1.3.0, ADR 0016): `[\w]` is a
-# backslash or a w in vim, and was niyama's word class until 1.2.6.
-fn _vim_class_byte(): i64 {
+# The character at _vim_pos in a bracket; one past ASCII is one character (1.3.0, it was its bytes). vim's rule
+# (`:help /\]`): a backslash is an escape before `\` `]` `^` `-` and before the letters `bdertnoUux`, and a character
+# of its own before anything else, so `[^\/]` leaves out both. Of the letters niyama has `\n` `\r` `\t`. A backslash
+# and any other letter or digit is refused (1.3.0, ADR 0016): `[\w]` is a backslash or a w in vim, and was niyama's
+# word class until 1.2.6.
+fn _vim_class_char(): i64 {
     if (_vim_pos >= _vim_pat_len) { _vim_err = VIM_E_SYNTAX; return 0; }
     var c = load8(_vim_pat + _vim_pos);
+    if (c >= 128) {
+        _vim_pos = _vim_pos + _uc_decode_utf8(_vim_pat, _vim_pos, _vim_pat_len, _vim_m_cp_slot);
+        return load64(_vim_m_cp_slot);
+    }
     if (c == 92 && _vim_pos + 1 < _vim_pat_len) {
         var e = load8(_vim_pat + _vim_pos + 1);
         if (e == 92 || e == 93 || e == 94 || e == 45) { return _vim_lit_byte(); }
@@ -535,25 +544,31 @@ fn _vim_class_byte(): i64 {
 
 # One member of a bracket at _vim_pos and, behind a `-`, the end of the range it starts (1.3.0: the parser had this
 # twice, for a member with a backslash and for one without). A range that ends before it starts is refused (1.3.0,
-# ADR 0016): `[z-a]` was empty.
-fn _vim_class_member(ci): i64 {
-    var lo = _vim_class_byte();
+# ADR 0016): `[z-a]` was empty. What is past ASCII goes into the bracket's ranges, the last in the table from index
+# `first` on.
+fn _vim_class_member(ci, first): i64 {
+    var lo = _vim_class_char();
     if (_vim_err != VIM_E_OK) { return 0; }
-    if (_nfa_range_dash(_vim_pat, _vim_pat_len, _vim_pos) == 0) {
-        _vim_class_set(ci, lo);
-        return 0;
+    var hi = lo;
+    if (_nfa_range_dash(_vim_pat, _vim_pat_len, _vim_pos) == 1) {
+        _vim_pos = _vim_pos + 1;
+        hi = _vim_class_char();
+        if (_vim_err != VIM_E_OK) { return 0; }
+        if (hi < lo) { _vim_err = VIM_E_SYNTAX; return 0; }
     }
-    _vim_pos = _vim_pos + 1;
-    var hi = _vim_class_byte();
-    if (_vim_err != VIM_E_OK) { return 0; }
-    if (hi < lo) { _vim_err = VIM_E_SYNTAX; return 0; }
-    _vim_class_range(ci, lo, hi);
+    if (lo < 128) {
+        if (hi < 128) { return _vim_class_range(ci, lo, hi); }
+        _vim_class_range(ci, lo, 127);
+        lo = 128;
+    }
+    if (_nfa_rng_add(first, lo, hi) < 0) { _vim_err = VIM_E_TOO_LARGE; }
     return 0;
 }
 
 # Parse `[...]` body (caller consumed `[`). Returns class index;
 # negation as -(ci+1).
 fn _vim_parse_class(): i64 {
+    var first_rng = _nfa_rng_n;
     var ci = _vim_alloc_class();
     if (_vim_err != VIM_E_OK) { return ci; }
     var neg = 0;
@@ -582,13 +597,24 @@ fn _vim_parse_class(): i64 {
             first = 0;
         }
         else {
-            _vim_class_member(ci);
+            _vim_class_member(ci, first_rng);
             if (_vim_err != VIM_E_OK) { return 0 - 1; }
             first = 0;
         }
     }
     if (neg == 1) { return 0 - (ci + 1); }
     return ci;
+}
+
+# 1.3.0 — the bracket whose `[` or `\[` was taken, as an instruction. (_vim_parse_primary had this twice.)
+fn _vim_parse_bracket(): i64 {
+    var first = _nfa_rng_n;
+    var ci = _vim_parse_class();
+    if (_vim_err != VIM_E_OK) { return 0; }
+    var neg = 0;
+    if (ci < 0) { neg = 1; ci = 0 - (ci + 1); }
+    if (_nfa_rng_n == first) { return _vim_emit_class(neg, ci); }
+    return _vim_emit_raw((_VIM_OP_UCLASS + neg) | (ci << 8), first | ((_nfa_rng_n - first) << 32));
 }
 
 # === Recursive-descent vim compiler ==================================
@@ -633,11 +659,7 @@ fn _vim_parse_primary(): i64 {
     # Bare `[` bracket class?
     if (_vim_bracket_open_bare(c) == 1) {
         _vim_pos = _vim_pos + 1;
-        var ci = _vim_parse_class();
-        if (_vim_err != VIM_E_OK) { return 0; }
-        var neg = 0;
-        if (ci < 0) { neg = 1; ci = 0 - (ci + 1); }
-        _vim_emit_class(neg, ci);
+        _vim_parse_bracket();
         return 0;
     }
 
@@ -799,11 +821,7 @@ fn _vim_parse_primary(): i64 {
         }
         if (e == 91 && (_vim_mode == VIM_MODE_NOMAGIC || _vim_mode == VIM_MODE_VERY_NOMAGIC)) {
             _vim_pos = _vim_pos + 2;
-            var cci = _vim_parse_class();
-            if (_vim_err != VIM_E_OK) { return 0; }
-            var neg2 = 0;
-            if (cci < 0) { neg2 = 1; cci = 0 - (cci + 1); }
-            _vim_emit_class(neg2, cci);
+            _vim_parse_bracket();
             return 0;
         }
         # \^ and \$ in very nomagic are the anchors, wherever they stand (1.3.0; it was at the pattern's ends alone).
@@ -1199,6 +1217,7 @@ fn niyama_vim_compile_opts(pat, mode): i64 {
     _vim_class_base = classes;
     _vim_instr_n = 0;
     _vim_class_n = 0;
+    _nfa_rng_n = 0;
     _vim_capture_n = 0;
     _vim_err = VIM_E_OK;
     _vim_saw_ze = 0;
@@ -1545,6 +1564,13 @@ fn _vim_pike_exec(nfa, input, input_len, from, anchored): i64 {
             }
             elif (iop == VIM_OP_NUPROP) {
                 adv = 1 - _uprops_test(cp, (iw0 >> 32) & 0x3FFFFFFF);
+            }
+            elif (iop >= _VIM_OP_UCLASS) {
+                # 1.3.0 — a bracket with a character past ASCII; NUCLASS is the next number. The ranges stand behind the
+                # literal block.
+                if (c < 128) { adv = _vim_class_get_at(class_base, (iw0 >> 8) & 0xFF, c); }
+                else          { adv = _nfa_rng_has(lits + _NFA_LIT_BLOCK, load64(instrs + pc * 16 + 8), cp); }
+                if (iop == _VIM_OP_NUCLASS) { adv = 1 - adv; }
             }
             if (adv == 1) {
                 # Skip the copy when pc + 1 already has a thread there this
