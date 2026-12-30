@@ -467,8 +467,8 @@ fn main() {
     assert_eq(t_ext("a\\'", "baa"), 2003, "\\' end of subject");
     assert_eq(t_ext("a\\'", "a\nb"), 0 - 1, "\\' ignores newlines");
     assert_eq(t_ext("a$", "a\nb"), 1, "$ still holds before a newline");
-    # `\\d` stays `d`, as GNU reads it.
-    assert_eq(t_ext("\\d", "d"), 1, "\\d is d");
+    # GNU has no `\\d`; ADR 0016 has the escapes that are refused.
+    assert_eq(t_err("\\d"), BRE_E_BAD_ESCAPE, "\\d is refused (1.3.0; it was a d, GNU grep's reading with a warning)");
     # Many `\\w` share one class bitmap.
     var w65 = alloc(131);
     var wi = 0;

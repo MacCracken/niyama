@@ -42,8 +42,9 @@
 #   - Leftmost-longest: of the matches that start earliest, the longest
 #     (POSIX XBD 9.1). Group extents among equal-length matches are the
 #     first in priority order, not POSIX's subexpression rule.
-#
-# Not provided: `\d` (GNU reads it as `d`, as niyama does).
+#   - `\n` `\r` `\t` `\a` `\f` `\v` are the characters of GNU sed, `\0` is NUL.
+#     A backslash before any other letter is refused since 1.3.0, as `\d` and
+#     `\x41` (BRE_E_BAD_ESCAPE, ADR 0016). In a bracket a backslash is itself.
 #
 # All globals are `_bre_*`-prefixed to avoid collision with stdlib
 # regex.cyr if both are linked into the same program.
@@ -120,6 +121,8 @@ var BRE_E_BAD_BACKREF          = 5;
 # was tried. The match or search reports no match (fail closed) and
 # niyama_bre_last_error() reports this code.
 var BRE_E_STEP_LIMIT           = 6;
+# 1.3.0 — an escape that the flavor does not have, or has and niyama does not (ADR 0016).
+var BRE_E_BAD_ESCAPE           = 7;
 
 # === Compile-time globals ============================================
 
@@ -390,21 +393,43 @@ fn _bre_class_range(ci, lo, hi): i64 {
 
 # === Pattern decoder =================================================
 
-# Decode a literal byte at _bre_pos and advance. Sets _bre_err on EOF.
-# Backslash handling for IN-PATTERN bytes: \n \r \t \0 \a \f \v expand
-# to control bytes (matches stdlib precedent + common consumer expectation);
-# any other backslashed byte is the literal byte (`\.` -> `.`, `\\` -> `\`,
-# etc.). Numeric backslash (`\1`..`\9`) never reaches here: the primary
-# parser turns it into a backreference (1.2.0).
-# v1.0.10 — delegates to src/nfa_edit.cyr. The shared decoder returns
-# (0 - 1) when the pattern ends mid-token; each engine maps that to its own
-# SYNTAX code (all four number it 1, but each owns its own error global).
+# One literal byte at _bre_pos, or the byte an escape stands for (the shared decoder in src/nfa_edit.cyr): the escapes
+# of the GNU sed manual that are one letter, `\0` for NUL, and itself before anything that is no letter or digit. Any
+# other is BRE_E_BAD_ESCAPE since 1.3.0 (ADR 0016): POSIX leaves it open, GNU grep warns, and `\x41` is a character
+# in sed. Numeric backslash (`\1`..`\9`) never reaches here: it is a backreference (1.2.0).
 fn _bre_lit_byte(): i64 {
+    var esc = _NFA_ESC_AF + _NFA_ESC_V + _NFA_ESC_NUL + _NFA_ESC_HIGH;
     store64(_nfa_slot, _bre_pos);
-    var c = _nfa_lit_byte(_bre_pat, _bre_pat_len, _nfa_slot);
+    var c = _nfa_lit_byte(_bre_pat, _bre_pat_len, _nfa_slot, esc);
     _bre_pos = load64(_nfa_slot);
+    if (c == 0 - 2) { _bre_err = BRE_E_BAD_ESCAPE; return 0; }
     if (c < 0) { _bre_err = BRE_E_SYNTAX; return 0; }
     return c;
+}
+
+# The byte at _bre_pos in a bracket: itself. A backslash is an ordinary character there (POSIX XBD 9.3.5; GNU grep), so
+# `[\n]` is a backslash or an n and `[^\/]` leaves out both. Until 1.2.6 it was an escape (1.3.0, ADR 0016).
+fn _bre_class_byte(): i64 {
+    if (_bre_pos >= _bre_pat_len) { _bre_err = BRE_E_SYNTAX; return 0; }
+    var c = load8(_bre_pat + _bre_pos);
+    _bre_pos = _bre_pos + 1;
+    return c;
+}
+
+# One member of a bracket at _bre_pos and, behind a `-`, the end of the range it starts (1.3.0: the parser had this
+# twice).
+fn _bre_class_member(ci): i64 {
+    var lo = _bre_class_byte();
+    if (_bre_err != BRE_E_OK) { return 0; }
+    if (_nfa_range_dash(_bre_pat, _bre_pat_len, _bre_pos) == 0) {
+        _bre_class_set(ci, lo);
+        return 0;
+    }
+    _bre_pos = _bre_pos + 1;
+    var hi = _bre_class_byte();
+    if (_bre_err != BRE_E_OK) { return 0; }
+    _bre_class_range(ci, lo, hi);
+    return 0;
 }
 
 # Parse a `[...]` POSIX bracket-expression body (caller already consumed
@@ -441,31 +466,9 @@ fn _bre_parse_class(): i64 {
             _bre_pos = _posix_match_end_pos;
             first = 0;
         }
-        elif (pc == 92 && _bre_pos + 1 < _bre_pat_len) {
-            # In bracket context, only literal-byte escapes apply.
-            var lc = _bre_lit_byte();
-            if (_bre_err != BRE_E_OK) { return 0 - 1; }
-            if (_nfa_range_dash(_bre_pat, _bre_pat_len, _bre_pos) == 1) {
-                _bre_pos = _bre_pos + 1;
-                var hi = _bre_lit_byte();
-                if (_bre_err != BRE_E_OK) { return 0 - 1; }
-                _bre_class_range(ci, lc, hi);
-            } else {
-                _bre_class_set(ci, lc);
-            }
-            first = 0;
-        }
         else {
-            var lc2 = _bre_lit_byte();
+            _bre_class_member(ci);
             if (_bre_err != BRE_E_OK) { return 0 - 1; }
-            if (_nfa_range_dash(_bre_pat, _bre_pat_len, _bre_pos) == 1) {
-                _bre_pos = _bre_pos + 1;
-                var hi2 = _bre_lit_byte();
-                if (_bre_err != BRE_E_OK) { return 0 - 1; }
-                _bre_class_range(ci, lc2, hi2);
-            } else {
-                _bre_class_set(ci, lc2);
-            }
             first = 0;
         }
     }

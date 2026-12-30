@@ -121,11 +121,12 @@ var RE2_E_TOO_LARGE             = 6;
 var RE2_E_DUPLICATE_NAME        = 7;  # v0.7.0: (?<x>...)(?<x>...)
 var RE2_E_BAD_PROPERTY          = 8;  # v0.8.0: \p{Xy} unrecognized name
 var RE2_E_INVALID_FLAGS         = 9;  # 1.2.0: compile_opts flag bit unknown
+var RE2_E_BAD_ESCAPE            = 10; # 1.3.0: an escape niyama's re2 does not have (ADR 0016)
 
 # 1.2.0 — niyama_re2_compile_opts flags.
 var RE2_FLAG_LONGEST = 1;   # leftmost-longest instead of leftmost-first
 # 1.2.6 — GNU's four anchors, which RE2's syntax does not have: `\<` a word starts here, `\>` one ends here, `` \` ``
-# the subject starts, `\'` it ends (ADR 0015). Without the flag each is the byte behind the `\`.
+# the subject starts, `\'` it ends (ADR 0015). Without the flag each is RE2_E_BAD_ESCAPE since 1.3.0 (ADR 0016).
 var RE2_FLAG_GNU_ANCHORS = 2;
 
 # === Compile-time globals ============================================
@@ -529,15 +530,32 @@ fn _re2_try_inline_flags(): i64 {
     return 1;
 }
 
-# v1.0.10 — delegates to src/nfa_edit.cyr. The shared decoder returns
-# (0 - 1) when the pattern ends mid-token; each engine maps that to its own
-# SYNTAX code (all four number it 1, but each owns its own error global).
+# One literal byte at _re2_pos, or the byte an escape stands for (the shared decoder in src/nfa_edit.cyr). An
+# escape that RE2's syntax does not have, or has and niyama does not (`\A` `\z` `\x41` `\Q` `\C`), is RE2_E_BAD_ESCAPE
+# since 1.3.0 (ADR 0016).
 fn _re2_lit_byte(): i64 {
     store64(_nfa_slot, _re2_pos);
-    var c = _nfa_lit_byte(_re2_pat, _re2_pat_len, _nfa_slot);
+    var c = _nfa_lit_byte(_re2_pat, _re2_pat_len, _nfa_slot, _NFA_ESC_AF + _NFA_ESC_V + _NFA_ESC_NUL);
     _re2_pos = load64(_nfa_slot);
+    if (c == 0 - 2) { _re2_err = RE2_E_BAD_ESCAPE; return 0; }
     if (c < 0) { _re2_err = RE2_E_SYNTAX; return 0; }
     return c;
+}
+
+# One member of a bracket at _re2_pos and, behind a `-`, the end of the range it starts (1.3.0: the parser had this
+# twice, for a member with a backslash and for one without).
+fn _re2_class_member(ci): i64 {
+    var lo = _re2_lit_byte();
+    if (_re2_err != RE2_E_OK) { return 0; }
+    if (_nfa_range_dash(_re2_pat, _re2_pat_len, _re2_pos) == 0) {
+        _re2_class_set_folded(ci, lo);
+        return 0;
+    }
+    _re2_pos = _re2_pos + 1;
+    var hi = _re2_lit_byte();
+    if (_re2_err != RE2_E_OK) { return 0; }
+    _re2_class_range_folded(ci, lo, hi);
+    return 0;
 }
 
 # Parse a `[...]` bracket-expression body. Returns the class index;
@@ -624,30 +642,14 @@ fn _re2_parse_class(): i64 {
                 _re2_pos = _re2_pos + 2;
             }
             else {
-                var lc = _re2_lit_byte();
+                _re2_class_member(ci);
                 if (_re2_err != RE2_E_OK) { return 0 - 1; }
-                if (_nfa_range_dash(_re2_pat, _re2_pat_len, _re2_pos) == 1) {
-                    _re2_pos = _re2_pos + 1;
-                    var hi = _re2_lit_byte();
-                    if (_re2_err != RE2_E_OK) { return 0 - 1; }
-                    _re2_class_range_folded(ci, lc, hi);
-                } else {
-                    _re2_class_set_folded(ci, lc);
-                }
             }
             first = 0;
         }
         else {
-            var lc2 = _re2_lit_byte();
+            _re2_class_member(ci);
             if (_re2_err != RE2_E_OK) { return 0 - 1; }
-            if (_nfa_range_dash(_re2_pat, _re2_pat_len, _re2_pos) == 1) {
-                _re2_pos = _re2_pos + 1;
-                var hi2 = _re2_lit_byte();
-                if (_re2_err != RE2_E_OK) { return 0 - 1; }
-                _re2_class_range_folded(ci, lc2, hi2);
-            } else {
-                _re2_class_set_folded(ci, lc2);
-            }
             first = 0;
         }
     }
@@ -870,6 +872,12 @@ fn _re2_parse_primary(): i64 {
             elif (e == 62)    { _re2_emit_op(RE2_OP_BOUNDARY | (2 << 8)); }
             elif (e == 96)    { _re2_emit_op(RE2_OP_BOS); }
             else              { _re2_emit_op(RE2_OP_EOS); }
+        }
+        elif (e == 60 || e == 62 || e == 96 || e == 39) {
+            # 1.3.0 (ADR 0016) — RE2 reads the character. Who writes `\<foo\>` mostly means GNU's anchors, and nothing
+            # told him that it looked for `<foo>`. So without the flag they are refused.
+            _re2_err = RE2_E_BAD_ESCAPE;
+            return 0;
         }
         else {
             var lc = _re2_lit_byte();

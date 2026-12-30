@@ -182,6 +182,8 @@ var PCRE_E_BAD_RECURSION_REF       = 11;
 # it. Through 1.0.13 the ceiling was a native recursion depth of 256 that a
 # quantifier reached after ~250 subject positions (`a*$` over 300 bytes).
 var PCRE_E_DEPTH_EXCEEDED          = 12;
+# 1.3.0 — an escape that PCRE2 reads as something niyama does not have, or does not know (ADR 0016).
+var PCRE_E_BAD_ESCAPE              = 13;
 
 # === Compile-time globals ============================================
 
@@ -790,15 +792,32 @@ fn _pcre_lookup_name(name_buf, name_len): i64 {
 
 # === Pattern decoder =================================================
 
-# v1.0.10 — delegates to src/nfa_edit.cyr. The shared decoder returns
-# (0 - 1) when the pattern ends mid-token; each engine maps that to its own
-# SYNTAX code (all four number it 1, but each owns its own error global).
+# One literal byte at _pcre_pos, or the byte an escape stands for (the shared decoder in src/nfa_edit.cyr). A letter or
+# digit behind the backslash that PCRE2 reads as something niyama does not have (`\A` `\x41` `\R` `\h` `\v` `\Q`
+# `\g1`), or that it does not know, is PCRE_E_BAD_ESCAPE since 1.3.0 (ADR 0016).
 fn _pcre_lit_byte(): i64 {
     store64(_nfa_slot, _pcre_pos);
-    var c = _nfa_lit_byte(_pcre_pat, _pcre_pat_len, _nfa_slot);
+    var c = _nfa_lit_byte(_pcre_pat, _pcre_pat_len, _nfa_slot, _NFA_ESC_AF + _NFA_ESC_NUL + _NFA_ESC_HIGH);
     _pcre_pos = load64(_nfa_slot);
+    if (c == 0 - 2) { _pcre_err = PCRE_E_BAD_ESCAPE; return 0; }
     if (c < 0) { _pcre_err = PCRE_E_SYNTAX; return 0; }
     return c;
+}
+
+# One member of a bracket at _pcre_pos and, behind a `-`, the end of the range it starts (1.3.0: the parser had this
+# twice, for a member with a backslash and for one without).
+fn _pcre_class_member(ci): i64 {
+    var lo = _pcre_lit_byte();
+    if (_pcre_err != PCRE_E_OK) { return 0; }
+    if (_nfa_range_dash(_pcre_pat, _pcre_pat_len, _pcre_pos) == 0) {
+        _pcre_class_set_folded(ci, lo);
+        return 0;
+    }
+    _pcre_pos = _pcre_pos + 1;
+    var hi = _pcre_lit_byte();
+    if (_pcre_err != PCRE_E_OK) { return 0; }
+    _pcre_class_range_folded(ci, lo, hi);
+    return 0;
 }
 
 fn _pcre_parse_class(): i64 {
@@ -877,16 +896,8 @@ fn _pcre_parse_class(): i64 {
                 return 0 - 1;
             }
             else {
-                var lc = _pcre_lit_byte();
+                _pcre_class_member(ci);
                 if (_pcre_err != PCRE_E_OK) { return 0 - 1; }
-                if (_nfa_range_dash(_pcre_pat, _pcre_pat_len, _pcre_pos) == 1) {
-                    _pcre_pos = _pcre_pos + 1;
-                    var hi = _pcre_lit_byte();
-                    if (_pcre_err != PCRE_E_OK) { return 0 - 1; }
-                    _pcre_class_range_folded(ci, lc, hi);
-                } else {
-                    _pcre_class_set_folded(ci, lc);
-                }
             }
             first = 0;
         }
@@ -899,16 +910,8 @@ fn _pcre_parse_class(): i64 {
             first = 0;
         }
         else {
-            var lc2 = _pcre_lit_byte();
+            _pcre_class_member(ci);
             if (_pcre_err != PCRE_E_OK) { return 0 - 1; }
-            if (_nfa_range_dash(_pcre_pat, _pcre_pat_len, _pcre_pos) == 1) {
-                _pcre_pos = _pcre_pos + 1;
-                var hi2 = _pcre_lit_byte();
-                if (_pcre_err != PCRE_E_OK) { return 0 - 1; }
-                _pcre_class_range_folded(ci, lc2, hi2);
-            } else {
-                _pcre_class_set_folded(ci, lc2);
-            }
             first = 0;
         }
     }
@@ -1290,6 +1293,12 @@ fn _pcre_parse_primary(): i64 {
         if (e >= 49 && e <= 57) {
             var n = e - 48;
             if (n > _pcre_capture_n) { _pcre_err = PCRE_E_SYNTAX; return 0; }
+            # 1.3.0 (ADR 0016) — PCRE2 reads all the digits: `\10` is group 10, or the character with the octal number
+            # 10. It was group 1 and a `0`.
+            if (_pcre_pos + 2 < _pcre_pat_len) {
+                var e2 = load8(_pcre_pat + _pcre_pos + 2);
+                if (e2 >= 48 && e2 <= 57) { _pcre_err = PCRE_E_BAD_ESCAPE; return 0; }
+            }
             _pcre_pos = _pcre_pos + 2;
             _pcre_emit_backref(n);
             return 0;

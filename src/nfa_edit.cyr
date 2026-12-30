@@ -422,33 +422,67 @@ fn _nfa_range_dash(pat, pat_len, pos): i64 {
     return 1;
 }
 
+# 1.3.0 (ADR 0016) — the escapes that stand for one byte. All four engines have `\n` `\r` `\t` and, before anything
+# that is neither a letter nor a digit, the character itself. A flavor names what its own syntax has beside them:
+var _NFA_ESC_AF   = 1;      # `\a` BEL and `\f` form feed: bre, re2, pcre
+var _NFA_ESC_V    = 2;      # `\v` vertical tab: bre, re2 (pcre and vim mean something else by it)
+var _NFA_ESC_NUL  = 4;      # `\0` NUL: bre, re2, pcre. With an octal digit behind it, a number, which none reads
+var _NFA_ESC_HIGH = 8;      # a byte from 128 up is itself: bre and pcre, whose subject is bytes
+
+# 1 for an ASCII letter or digit.
+fn _nfa_is_alnum(c): i64 {
+    if (c >= 48 && c <= 57)  { return 1; }
+    if (c >= 65 && c <= 90)  { return 1; }
+    if (c >= 97 && c <= 122) { return 1; }
+    return 0;
+}
+
+# The byte that a backslash and the byte at pat[pos] stand for, or -1 when the flavor has no such escape. Until 1.2.6
+# any escape that an engine did not know was the byte behind the backslash: `\x41` found x41, and re2's `\z` a z.
+fn _nfa_esc_byte(pat, pat_len, pos, esc): i64 {
+    var e = load8(pat + pos);
+    if (e >= 128) {
+        if ((esc & _NFA_ESC_HIGH) != 0) { return e; }
+        return 0 - 1;
+    }
+    if (_nfa_is_alnum(e) == 0) { return e; }
+    if (e == 110) { return 10; }
+    if (e == 114) { return 13; }
+    if (e == 116) { return 9; }
+    if ((esc & _NFA_ESC_AF) != 0) {
+        if (e == 97)  { return 7; }
+        if (e == 102) { return 12; }
+    }
+    if (e == 118 && (esc & _NFA_ESC_V) != 0) { return 11; }
+    if (e == 48 && (esc & _NFA_ESC_NUL) != 0) {
+        if (pos + 1 < pat_len) {
+            var d = load8(pat + pos + 1);
+            if (d >= 48 && d <= 55) { return 0 - 1; }
+        }
+        return 0;
+    }
+    return 0 - 1;
+}
+
 # Read one literal byte from `pat` at the position held in `pos_slot`, decoding
-# a backslash escape if present, and advance the slot past what it consumed.
-# Returns the byte, or (0 - 1) if the pattern ends mid-token — the caller maps
-# that to its own SYNTAX error code (all four engines number theirs 1, but each
-# owns its own error global).
-fn _nfa_lit_byte(pat, pat_len, pos_slot): i64 {
+# a backslash escape if present (`esc`: the _NFA_ESC_* of the flavor), and advance
+# the slot past what it consumed. Returns the byte, -1 if the pattern ends
+# mid-token, or -2 for an escape that the flavor does not have. The caller maps
+# them to its own SYNTAX and BAD_ESCAPE codes: each owns its own error global.
+fn _nfa_lit_byte(pat, pat_len, pos_slot, esc): i64 {
     var pos = load64(pos_slot);
     if (pos >= pat_len) { return 0 - 1; }
     var c = load8(pat + pos);
     pos = pos + 1;
-    if (c != 92) {
-        store64(pos_slot, pos);
-        return c;
+    if (c == 92) {
+        if (pos >= pat_len) {
+            store64(pos_slot, pos);
+            return 0 - 1;
+        }
+        c = _nfa_esc_byte(pat, pat_len, pos, esc);
+        if (c < 0) { return 0 - 2; }
+        pos = pos + 1;
     }
-    if (pos >= pat_len) {
-        store64(pos_slot, pos);
-        return 0 - 1;
-    }
-    var e = load8(pat + pos);
-    pos = pos + 1;
     store64(pos_slot, pos);
-    if (e == 110) { return 10; }
-    if (e == 114) { return 13; }
-    if (e == 116) { return 9; }
-    if (e == 48)  { return 0; }
-    if (e == 97)  { return 7; }
-    if (e == 102) { return 12; }
-    if (e == 118) { return 11; }
-    return e;
+    return c;
 }
