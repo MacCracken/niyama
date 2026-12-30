@@ -7,7 +7,8 @@ patches cannot extend the surface; a v1.x minor can, with an ADR —
 1.2.0 added bre backreferences, bre step-limit controls and
 `niyama_re2_compile_opts` (ADR 0013). 1.2.6 is a patch and an exception: it
 added the flag bit `RE2_FLAG_GNU_ANCHORS` and accepts three kinds of BRE that
-were refused (ADR 0015).
+were refused (ADR 0015). 1.3.0 changes answers and refuses patterns that
+compiled; [ADR 0016](../adr/0016-each-flavors-own-escapes-ranges-and-counts.md) lists them.
 
 For *why* the API is shaped this way, see the per-engine ADRs
 (0002-0006) and ADR 0010. For implementation details (matcher
@@ -18,13 +19,21 @@ loops, opcode encoding, internal helpers), see `docs/architecture/`.
 - **Return value `0`** from a `_compile` function = compile failure.
   Read `niyama_<engine>_last_error()` for the error code.
 - **Return value `-1`** from `_search` / `_search_at` / `_group_*`
-  = no match / unparticipated group.
+  = no match / unparticipated group. After a call that found nothing every
+  group is `-1` (since 1.3.0; the spans of the match before stayed).
 - **Return value `0` or `1`** from `_match` / `_search_prefix` =
   no match / match (boolean).
 - All position values are **byte offsets** into the input string,
   not codepoint indices.
 - All public functions take inputs as **NUL-terminated `cstring`**
   pointers; inputs are read but never written.
+- **An escape that an engine does not have does not compile** (since 1.3.0):
+  `_E_BAD_ESCAPE`. A backslash before a character that is neither a letter nor
+  a digit is that character, where the flavor means nothing by it. The table
+  of all escapes is in
+  [ADR 0016 § 2](../adr/0016-each-flavors-own-escapes-ranges-and-counts.md#2-an-escape-that-an-engine-does-not-have-is-refused).
+- **A range that is none does not compile** (since 1.3.0): `[z-a]` is
+  `_E_SYNTAX` in all four engines.
 
 ## niyama_bre — POSIX BRE (Basic Regular Expressions)
 
@@ -42,6 +51,10 @@ and right after an anchor, `*` `\+` `\?` are literals. Quantifiers stack.
 A pattern may have any number of groups since 1.2.6. The first nine are
 captured; from the tenth `\(` on a group only groups: no `\N` names it, and
 `niyama_bre_group_start` answers `-1` for it.
+`\n` `\r` `\t` `\a` `\f` `\v` are the characters, as in GNU sed, and `\0` is
+NUL; a backslash before any other letter is refused, `\d` too (since 1.3.0). In
+a bracket a backslash is a character: `[^\/]` leaves out a backslash and a
+slash.
 
 | Function | Returns | Notes |
 |----------|---------|-------|
@@ -61,7 +74,8 @@ emitted), `BRE_E_TOO_LARGE = 3`, `BRE_E_BAD_ANCHOR = 4` (reserved),
 `BRE_E_BAD_BACKREF = 5` (**1.2.0** — `\N` names a group not closed at
 that point in its branch), match-time `BRE_E_STEP_LIMIT = 6` (**1.2.0** —
 the backreference matcher's budget or stack ran out; the match / search
-answers no match / `-1`, and a search does not try later starts).
+answers no match / `-1`, and a search does not try later starts),
+`BRE_E_BAD_ESCAPE = 7` (**1.3.0**).
 
 **Limits**: `BRE_MAX_INSTRS = 4096`, `BRE_MAX_CLASSES = 64`,
 `BRE_MAX_SAVES = 20` (10 groups × 2). Since 1.2.6 groups nest at most
@@ -101,8 +115,9 @@ untrusted input (per ADR 0003).
   `longest_match`.
 - `RE2_FLAG_GNU_ANCHORS = 2` (**1.2.6**): `\<` and `\>` are the start and the
   end of a word, `` \` `` and `\'` the start and the end of the subject, as in
-  GNU's ERE. Without it, as in `niyama_re2_compile`, each of the four is the
-  character behind the `\`: `\<foo` finds `<foo` and does not find `foo`.
+  GNU's ERE. Without it, as in `niyama_re2_compile`, each of the four is
+  `RE2_E_BAD_ESCAPE` since 1.3.0. (It was the character behind the `\`, as RE2
+  itself has it. The text of `RE2::QuoteMeta` has these escapes.)
 
 `grep -E` is both: `RE2_FLAG_LONGEST + RE2_FLAG_GNU_ANCHORS`.
 
@@ -111,7 +126,9 @@ untrusted input (per ADR 0003).
 `RE2_E_LOOKAROUND_UNSUPPORTED = 3`, `RE2_E_ATOMIC_UNSUPPORTED = 4`,
 `RE2_E_RECURSION_UNSUPPORTED = 5`, `RE2_E_TOO_LARGE = 6`,
 `RE2_E_DUPLICATE_NAME = 7`, `RE2_E_BAD_PROPERTY = 8`,
-`RE2_E_INVALID_FLAGS = 9` (**1.2.0** — unknown `compile_opts` flag bit).
+`RE2_E_INVALID_FLAGS = 9` (**1.2.0** — unknown `compile_opts` flag bit),
+`RE2_E_BAD_ESCAPE = 10` (**1.3.0** — `\A`, `\z`, `\x41`, `\Q`, `\C` and any
+other that is not in the table).
 
 A search is one O(N × M) pass (since 1.2.0; it restarted at every byte
 offset before) and starts a match only on a codepoint boundary.
@@ -120,7 +137,7 @@ offset before) and starts a match only on a codepoint boundary.
 `RE2_NAME_MAX_LEN = 31`. Groups nest at most 1,000 deep (since 1.2.1, as in
 Google RE2 and Go); deeper is `RE2_E_TOO_LARGE`. Repetition counts above
 1,000 are `RE2_E_TOO_LARGE` however many digits they have (they wrapped
-before 1.2.1).
+before 1.2.1), an open one, `{1001,}`, too (since 1.3.0).
 
 ## niyama_pcre — Perl-compatible (backtracking)
 
@@ -149,7 +166,9 @@ are reserved-but-unused (former `LOOKBEHIND_UNSUPPORTED`,
 emitted for `[\p{L}]`-style char-class composition. Live codes:
 `PCRE_E_TOO_LARGE = 6`, `PCRE_E_DUPLICATE_NAME = 7`,
 `PCRE_E_BAD_CONDITION = 8`, `PCRE_E_BAD_PROPERTY = 9`,
-`PCRE_E_LOOKBEHIND_VARWIDTH = 10`, `PCRE_E_BAD_RECURSION_REF = 11`.
+`PCRE_E_LOOKBEHIND_VARWIDTH = 10`, `PCRE_E_BAD_RECURSION_REF = 11`,
+`PCRE_E_BAD_ESCAPE = 13` (**1.3.0** — `\A`, `\z`, `\x41`, `\R`, `\h`, `\v`, `\Q`,
+`\g1` and any other that is not in the table, and `\1` with a digit behind it).
 Match-time: `PCRE_E_DEPTH_EXCEEDED = 12` — the backtrack stack hit its
 ceiling; the match / search answers no match / `-1` (a search does not
 try later starts). Unreachable under the default step limit.
@@ -163,7 +182,8 @@ gone (ADR 0012). Since 1.2.1: groups nest at most 250 deep (PCRE2's
 default), deeper is `PCRE_E_TOO_LARGE`; counts no longer wrap; and a
 backreference compare costs one step plus one per 32 bytes compared (since
 1.2.6 no longer for the bytes behind the first that differs).
-Since 1.2.4 a conditional `(?(N)…)` counts as a group there.
+Since 1.2.4 a conditional `(?(N)…)` counts as a group there. Since 1.3.0 the
+ceiling of 1,000 for a count holds for an open one, `{1001,}`, too.
 
 **Subroutines** (since 1.2.4): `(?P>NAME)` runs the named group's body once,
 however the group itself is quantified. `(?<NAME>…){0}` defines a body to call
@@ -236,9 +256,20 @@ had them reversed until 1.2.1).
 **Error codes**: `VIM_E_OK = 0`, `VIM_E_SYNTAX = 1`,
 `VIM_E_BACKREF_UNSUPPORTED = 2` (per ADR 0009 — post-fold revisit
 candidate via cyrius stdlib), `VIM_E_INVALID_MODE = 3`,
-`VIM_E_TOO_LARGE = 4`, `VIM_E_BAD_PROPERTY = 5`.
+`VIM_E_TOO_LARGE = 4`, `VIM_E_BAD_PROPERTY = 5`, `VIM_E_BAD_ESCAPE = 6`
+(**1.3.0** — `\a`, `\e`, `\x`, `\_s`, `\%[]`, `\@=`, `\&`, `~` and any other that
+is not in the table).
 
-**Limits**: same as bre.
+**Quantifiers** (since 1.3.0): in the braces stand `n`, `n,m`, `n,`, `,m` or
+nothing, with a `-` in front for the shortest match; `\}` and `}` close them, and
+two counts in the wrong order are swapped. An atom takes one quantifier: `a**` is
+`VIM_E_SYNTAX`, and so is one with nothing in front of it, but magic's bare `*`,
+which is a star.
+
+**Brackets** (since 1.3.0): a backslash is a character, but before `\` `]` `^` `-`
+and in `\n` `\r` `\t`. Before any other letter or digit it is refused, `[\w]` too.
+
+**Limits**: 4,096 instructions, 64 classes, 9 groups, counts to 1,000, as re2.
 
 ## Cross-engine: shared modules used at runtime
 

@@ -34,3 +34,4 @@ Decisions about niyama — what we chose, the context, and the consequences we a
 - [0013 — bre takes GNU operators and backreferences; bre and re2 match leftmost-longest in one pass](0013-bre-gnu-operators-backrefs-leftmost-longest.md)
 - [0014 — 1.2.1 hardening: honest step budgets, a nesting ceiling, right-sized NFAs and a required-literal prefilter](0014-hardening-budgets-nesting-compile-scratch-literals.md)
 - [0015 — re2 takes GNU's four anchors behind a flag, and bre gives up three limits POSIX does not have](0015-gnu-anchors-in-re2-and-lifted-bre-limits.md)
+- [0016 — an engine refuses what its flavor does not have, and what the flavor has and niyama does not](0016-each-flavors-own-escapes-ranges-and-counts.md)

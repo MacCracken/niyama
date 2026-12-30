@@ -80,22 +80,15 @@ or refuses patterns that compile today, which ADR 0010 keeps out of a patch.
 On 2026-12-05 the user placed them in a 1.3.0 minor, with an ADR that
 amends ADR 0010 where needed.
 
-1. **Group spans after a failed call.** bre, re2, pcre and vim publish group
-   0..9 only on success. After a miss, `group_start` / `group_end` report the
-   previous match. Clear them.
-2. **Reject unsupported escapes.** `_nfa_lit_byte` returns any unknown
-   escaped byte as a literal: re2 `^/admin\z` matches `/adminz`, pcre
-   `\x41` matches `x41`, vim `\a` is BEL. Refuse them per engine (each
-   flavor's own escape set), and make a backslash inside a bre bracket
-   literal, as POSIX does (`[^\/]*`). Under `RE2_FLAG_GNU_ANCHORS` re2 knows
-   `\<` `\>` `` \` `` `\'` (1.2.6); without it they are among the refused.
+Items 1 (group spans after a failed call), 2 (unsupported escapes) and 4
+(strictness) are done: [ADR 0016](../adr/0016-each-flavors-own-escapes-ranges-and-counts.md).
+
 3. **Flavor bugs.**
    - vim:
      - very-magic toggles (`\+` `\?` `\=` literal, `<` `>` word bounds);
      - `^` / `$` as anchors after `\(` / `\|` and before `\)` / `\|`
        (and anywhere in `\V`);
      - `\ze` on an untaken branch, and `\ze` before `\zs`;
-     - `\{-,m}` dropping m;
      - `\<` / `\>` on Unicode word characters;
      - multibyte bracket members;
      - `^*`.
@@ -110,20 +103,11 @@ amends ADR 0010 where needed.
        `(?:(a|b\1)x)+` over `axbax` is (0,5) there and (0,2) here; this needs
        its own design note.
    - bre: `[[.a.]]` / `[[=a=]]`.
-4. **Strictness.**
-   - Refuse invalid class ranges (`[z-a]`, `[a-\d]`).
-   - Apply the 1,000 count ceiling to open-ended `{n,}` in re2, pcre and vim.
-     (bre's ceiling is 32,767 since 1.2.6, and holds for both.)
-   - Accept vim's plain `}` closer, `\{}`, `\{,n}` and reversed counts.
-   - Refuse a stacked vim quantifier (`a**`), as vim does.
 
 **Candidate, not yet placed:** refuse a pattern that is not UTF-8, as RE2
 does. It compiles today, each bad sequence read as U+FFFD or matched as its
 bytes. (The other half, strict reading of the subject, came with the stdlib's
-decoder in 1.2.3.) With it: in re2 and vim a backslash before a non-ASCII
-character never matches (`\é` against `é`), since the escape emits its first byte
-alone and the matcher steps whole characters; from 1.2.3 that holds for an
-escaped cut sequence too.
+decoder in 1.2.3.)
 
 **Candidate, not yet placed:** two from the 1.2.4 review
 ([audit](../audit/2026-12-22-audit.md) § Recorded).
@@ -131,6 +115,18 @@ escaped cut sequence too.
   lists vim's): `^[é]$` matches `ã`, and `^[^é]$` refuses it.
 - pcre accepts a condition on a group that does not exist: `(?(3)a|b)`
   compiles and takes `b`. PCRE2 refuses the pattern.
+
+**Candidates, not yet placed:** what the real tools answered differently while
+ADR 0016 was made (vim 9.2, PCRE2 10.50, RE2 2026-12), on patterns whose answer
+is 1.2.6's.
+- vim, very magic: a `*` in front (`*a`, `(*a)`) is a star, and a bare `}` is one
+  too. Both are `VIM_E_SYNTAX`.
+- vim: a repeated group that can match empty takes another extent, the vim side of
+  re2's nullable star: `\(b\=\|.\)\+` over `b a` is (0,1) in vim and (0,3) here.
+- vim: `\zs*` compiles; vim refuses it (E888). A `[` with no `]` behind it is a
+  character in vim and `VIM_E_SYNTAX` here.
+- re2 and pcre: `(?i)[[:upper:]]` takes no small letter. RE2 and PCRE2 take both.
+- pcre: a quantifier behind an assertion (`\b?`, `$*`) compiles. PCRE2 refuses it.
 
 ## Post-fold extension candidates
 

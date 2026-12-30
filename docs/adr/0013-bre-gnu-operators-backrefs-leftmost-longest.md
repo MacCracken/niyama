@@ -62,7 +62,8 @@ maintainer, who decided on 2026-12-05:
   `BRE_OP_NWORDB = 13`, `BRE_OP_BOS = 14`, `BRE_OP_EOS = 15`. The assertions
   8..15 are one contiguous range.
 - `\{,n\}` is `\{0,n\}`, and quantifiers stack (`a**` is `(a*)*`), as in GNU.
-- `\d` stays the literal `d`, which is how GNU reads it.
+- `\d` stays the literal `d`, which is how GNU reads it. (Until 1.2.6: [ADR 0016](0016-each-flavors-own-escapes-ranges-and-counts.md)
+  refuses it. GNU grep warns of it, and a library cannot.)
 
 **Context rules.** These follow glibc's `regcomp`, which GNU sed uses and
 which supplies the extents `grep -o` prints:
