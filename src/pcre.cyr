@@ -260,6 +260,9 @@ var _pcre_last_step_count = 0;
 
 # v0.7.0 — inline-flag compile-time state. (?i)/(?m)/(?s).
 var _pcre_flag_i = 0;
+# 1.3.0 — (?i) as a backreference sees it: it ends with its group, as in PCRE2. For letters and brackets it holds to the
+# end of the pattern (ADR 0007). So `((?i)a)\1` over aA finds nothing, as in PCRE2 and in 1.2.6.
+var _pcre_ref_i = 0;
 var _pcre_flag_m = 0;
 var _pcre_flag_s = 0;
 # v0.7.0 — branch-reset state. -1 outside (?|...); the saved
@@ -401,7 +404,7 @@ fn _pcre_emit_class(neg, ci): i64 {
 fn _pcre_emit_save(idx): i64 { return _pcre_emit_raw(PCRE_OP_SAVE | (idx << 8), 0); }
 fn _pcre_emit_jmp(target): i64 { return _pcre_emit_raw(PCRE_OP_JMP | (target << 32), 0); }
 fn _pcre_emit_split(a, b): i64 { return _pcre_emit_raw(PCRE_OP_SPLIT | (a << 32), b); }
-fn _pcre_emit_backref(n): i64 { return _pcre_emit_raw(PCRE_OP_BACKREF | (n << 8) | (_pcre_flag_i << 16), 0); }
+fn _pcre_emit_backref(n): i64 { return _pcre_emit_raw(PCRE_OP_BACKREF | (n << 8) | (_pcre_ref_i << 16), 0); }
 fn _pcre_emit_uprop(neg, mask): i64 {
     var op = PCRE_OP_UPROP;
     if (neg == 1) { op = PCRE_OP_NUPROP; }
@@ -685,7 +688,7 @@ fn _pcre_try_inline_flags(): i64 {
         else               { _pcre_err = PCRE_E_SYNTAX; return 0; }
     }
     _pcre_pos = p + 1;  # consume `)`
-    if (fi == 1) { _pcre_flag_i = 1; }
+    if (fi == 1) { _pcre_flag_i = 1; _pcre_ref_i = 1; }
     if (fm == 1) { _pcre_flag_m = 1; }
     if (fs == 1) { _pcre_flag_s = 1; }
     return 1;
@@ -1130,6 +1133,7 @@ fn _pcre_parse_group_intro(): i64 {
         # longer stops the descent either.
         _pcre_depth = _pcre_depth + 1;
         if (_pcre_depth > _PCRE_MAX_DEPTH) { _pcre_err = PCRE_E_TOO_LARGE; return 0; }
+        var saved_ref_i = _pcre_ref_i;
         # Parse YES body.
         _pcre_parse_concat();
         if (_pcre_err != PCRE_E_OK) { return 0; }
@@ -1148,6 +1152,7 @@ fn _pcre_parse_group_intro(): i64 {
             _pcre_err = PCRE_E_SYNTAX; return 0;
         }
         _pcre_pos = _pcre_pos + 1;  # past final `)`
+        _pcre_ref_i = saved_ref_i;
         _pcre_depth = _pcre_depth - 1;
         var end_pc = _pcre_instr_n;
         if (jmp_pc >= 0) { _pcre_patch_arg1(jmp_pc, end_pc); }
@@ -1256,6 +1261,7 @@ fn _pcre_parse_primary(): i64 {
         # alternation semantics back. Branch-reset itself sets a fresh
         # base for its body.
         var saved_br = _pcre_branch_reset_base;
+        var saved_ref_i = _pcre_ref_i;
         if (branch_reset_flag == 1) {
             _pcre_branch_reset_base = _pcre_capture_n;
         } else {
@@ -1266,6 +1272,7 @@ fn _pcre_parse_primary(): i64 {
         _pcre_parse_alt();
         _pcre_depth = _pcre_depth - 1;
         _pcre_branch_reset_base = saved_br;
+        _pcre_ref_i = saved_ref_i;
         if (_pcre_err != PCRE_E_OK) { return 0; }
         if (_pcre_pos >= _pcre_pat_len || load8(_pcre_pat + _pcre_pos) != 41) { _pcre_err = PCRE_E_SYNTAX; return 0; }
         _pcre_pos = _pcre_pos + 1;
@@ -1889,6 +1896,7 @@ fn niyama_pcre_compile(pat): i64 {
     _pcre_loop_n = 0;
     # v0.7.0 — reset inline-flag + branch-reset state per compile.
     _pcre_flag_i = 0;
+    _pcre_ref_i = 0;
     _pcre_flag_m = 0;
     _pcre_flag_s = 0;
     _pcre_branch_reset_base = 0 - 1;

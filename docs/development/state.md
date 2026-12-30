@@ -14,7 +14,7 @@ answer-changing findings of the 1.2.1 review ([ADR 0016](../adr/0016-each-flavor
 - **pcre:** a group is set when it closes, `\1` under `(?i)` takes either case, a condition on a missing group is refused.
 - **bre:** a backslash in a bracket is a character; `[[.a.]]` and `[[=a=]]` are an a.
 - **vim:** its own very magic toggles, anchors, braces, `\ze`, and `\<` `\>` past ASCII.
-- **Gates:** tests 1,398 → 2,121 (`tests/flavor_rules.tcyr`), fuzz unchanged. No issue is open.
+- **Gates:** tests 1,398 → 2,131 (`tests/flavor_rules.tcyr`), fuzz unchanged. No issue is open.
 
 See CHANGELOG § 1.3.0.
 
@@ -551,7 +551,7 @@ Per ADR 0010 (Surface freeze) + the v0.9.0 review remainders:
 
 - `tests/niyama_raw_include.tcyr` — raw-include check of the bundle (3
   assertions, v1.0.13).
-- **`tests/flavor_rules.tcyr`** — 396 assertions (v1.3.0): the rules of each
+- **`tests/flavor_rules.tcyr`** — 406 assertions (v1.3.0): the rules of each
   flavor (ADR 0016 § 5). A row is a pattern, a subject and the whole answer, the
   match and every group, as the flavor's own tool gives it. A few rows are
   niyama's own by design; they say so.
@@ -604,7 +604,7 @@ Per ADR 0010 (Surface freeze) + the v0.9.0 review remainders:
 - **`fuzz/{bre,re2,pcre,fuzzy,vim}.fcyr`** — per-engine fuzz harnesses.
 
 Aggregate: `cyrius test` reports **12 files (11 `.tcyr` plus the
-`[build].test` entry), 2,121 assertions**, all passing on x86_64, and on
+`[build].test` entry), 2,131 assertions**, all passing on x86_64, and on
 aarch64 and riscv64 under qemu (v1.3.0; v1.2.5's 1,340 passed on aarch64,
 riscv64, macOS and Windows hardware too). The history is 661
 at v1.0.8 → 741 at v1.0.9 (the P(-1) regression coverage) → 773 at
@@ -612,7 +612,7 @@ v1.0.10 (the cross-engine invariant suite) → 776 at v1.0.13
 (`tests/niyama_raw_include.tcyr`) → 844 at v1.1.0 (the pcre backtrack
 stack) → 1,031 at v1.2.0 (ADR 0013) → 1,157 at v1.2.1 (the P(-1) sweep)
 → 1,171 at v1.2.2 → 1,214 at v1.2.3 → 1,297 at v1.2.4 → 1,340 at v1.2.5
-→ 1,398 at v1.2.6 → 2,121 at v1.3.0.
+→ 1,398 at v1.2.6 → 2,131 at v1.3.0.
 
 **Correction (v1.0.12):** v1.0.9 and v1.0.10 recorded 747 and 779. The
 per-file counts above were right; the aggregates also added the

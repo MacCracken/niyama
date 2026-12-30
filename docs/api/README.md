@@ -201,7 +201,8 @@ the text of the round before, so `(?:(a|b\1)x)+` takes all of `axbax`, and
 `(?(1)…)` inside it asks for the round before. A condition on a group that the
 pattern does not have is `PCRE_E_BAD_CONDITION`; the group may come later. A
 backreference under `(?i)` finds its text in either case. It costs a step more
-for each character past ASCII.
+for each character past ASCII. For a backreference a `(?i)` ends with its group,
+as in PCRE2; for letters and brackets it holds to the end of the pattern.
 
 ## niyama_fuzzy — Levenshtein edit-distance
 

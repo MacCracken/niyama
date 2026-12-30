@@ -126,6 +126,8 @@ Each of these is the flavor's own rule, and the flavor's tool was asked: RE2 202
   before. [Architecture 006](../architecture/006-a-pcre-group-is-set-when-it-closes.md) is the design note.
 - **A condition on a group that the pattern does not have is `PCRE_E_BAD_CONDITION`.** The group may come later.
 - **A backreference under `(?i)` finds its text in either case**, a character past ASCII by its small letter, as a literal does.
+  For a backreference the `(?i)` ends with its group, as in PCRE2. For letters and brackets it holds to the end of the pattern
+  ([ADR 0007](0007-v070-catchup-no-unicode-dep.md)). So `((?i)a)\1` over `aA` finds nothing, which was right in 1.2.6 too.
 
 **bre**
 

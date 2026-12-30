@@ -88,7 +88,8 @@ The rules behind the rows:
 - **re2: a star on a body that can match nothing** is `(x+)?`, as RE2 compiles it. **vim: a round that took nothing ends its loop**, as
   in vim's new engine.
 - **pcre: a group is set when it closes.** `\1` inside group 1 is the text of the round before, and a condition inside it asks for
-  that round. **A backreference under `(?i)`** finds its text in either case.
+  that round. **A backreference under `(?i)`** finds its text in either case. For a backreference a `(?i)` ends with
+  its group, as in PCRE2: `((?i)a)\1` over `aA` finds nothing, as before.
 - **bre: `[.a.]` and `[=a=]`** in a bracket are the character a.
 - **vim: `^` and `$` are anchors at the ends of a branch** and beside a `\n`, not at the ends of the pattern alone; as `\^` and `\$` in
   very nomagic anywhere. **A `*` in front, or behind an anchor `^`, is a star.**
@@ -133,7 +134,7 @@ The rules behind the rows:
 
 ### Tests / fuzz
 
-- `cyrius test`: **1,398 → 2,121** assertions. `tests/flavor_rules.tcyr` is new (396): a row is a pattern, a subject and the
+- `cyrius test`: **1,398 → 2,131** assertions. `tests/flavor_rules.tcyr` is new (406): a row is a pattern, a subject and the
   whole answer, the match and every group, as the flavor's own tool gives it. `tests/niyama.tcyr` 40 → 365: every printable
   character behind a backslash, outside and inside a bracket, in each engine and mode.
 - **Against 1.2.6**: 801,000 random patterns on 12 subjects each, every group and error code: bre 48,000, re2 285,000, pcre
@@ -155,7 +156,7 @@ The rules behind the rows:
 - Beside those: 5,858 letters under `(?i)` alone in a bracket and 40,000 brackets of ranges in re2, `\<` and `\>` beside 43,292
   characters in vim, and 60,000 patterns full of groups that name themselves in pcre. 5,843 of the last had another answer than
   PCRE2's in 1.2.6, and 100 have now.
-- 118 faults were planted in the new code. 113 turn the suite red, and 5 change no answer.
+- 122 faults were planted in the new code. 117 turn the suite red, and 5 change no answer.
 - `cyrius fuzz`: 1,729, unchanged; the harnesses make the new shapes too.
 - The suite passes on x86_64, on aarch64 and riscv64 under qemu, and on cx (cxvm); it builds for Windows and agnos with no
   warning.

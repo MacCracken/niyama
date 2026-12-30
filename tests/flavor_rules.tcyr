@@ -546,6 +546,17 @@ fn main() {
     is(PCRE, "(?i)(a*)b\\1c", "aAbAac", "0,6 0,2");
     is(PCRE, "(?i)()\\1a", "A", "0,1 0,0");
     is(PCRE, "(?i)(a)?\\1b", "b", "-");
+    # A (?i) ends with its group for a \1, as in PCRE2, and holds to the end of the branches of that group.
+    is(PCRE, "((?i)a)\\1", "aA", "-");
+    is(PCRE, "((?i)a)\\1", "AA", "0,2 0,1");
+    is(PCRE, "(?:(?i)a)(b)\\1", "AbB", "-");
+    is(PCRE, "(a)(?:(?i)\\1)\\1", "aAa", "0,3 0,1");
+    is(PCRE, "(a)(?:(?i)\\1)\\1", "aAA", "-");
+    is(PCRE, "(a)(?:(?i)b|\\1)", "aA", "0,2 0,1");
+    is(PCRE, "(a)(?=(?i)\\1)\\1", "aA", "-");
+    is(PCRE, "(a)(?(1)(?i)\\1|b)\\1", "aAa", "0,3 0,1");
+    is(PCRE, "(a)(?(1)(?i)\\1|b)\\1", "aAA", "-");
+    is(PCRE, "(?i)(?:(a)\\1)\\1", "aAa", "0,3 0,1");
     # Past ASCII PCRE2 was asked with its UTF option (PU): niyama reads such a letter under (?i) as a character.
     is(PU, "(?i)(é)\\1", "éÉ", "0,4 0,2");
     is(PU, "(?i)(É)\\1", "Éé", "0,4 0,2");
