@@ -96,7 +96,8 @@ fn fill_a(buf, n) {
 
 # === 1.2.0 differential ===============================================
 # Tokens for gen_tok_pat, '#'-separated (no token contains '#').
-var _toks = "a#a#b#.#*#+#?#*?#+?#(#)#|#[ab]#[^a]#{1,2}#{0,2}?#^#$#\\b#\\B#\\w#\\s#(?:#(?i)#(?m)# #A";
+var _toks = "a#a#b#.#*#+#?#*?#+?#(#)#|#[ab]#[^a]#{1,2}#{0,2}?#^#$#\\b#\\B#\\w#\\s#(?:#(?i)#(?m)# #A" +
+    "#[é]#[^é]#[a-€]#é#(|a)*#(?:|b)*";
 var _tok_off = 0;
 var _tok_len = 0;
 var _tok_n = 0;

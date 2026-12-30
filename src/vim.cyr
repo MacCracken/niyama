@@ -891,22 +891,22 @@ fn _vim_apply_simple_q(atom_start, op_char, lazy): i64 {
 # 1.3.0 — a bit for each opcode that takes a character: CHAR ANY CLASS NCLASS, UPROP NUPROP UCHAR, UCLASS NUCLASS.
 var _VIM_EATS = 0x6701E;
 
-# 1.3.0 (ADR 0016) — the mark of a loop whose body, from `lo` to the end of the program, can match nothing: bits 8..15
-# of its SPLIT say which arm leaves it, 1 the second, 2 the first; 0 when each round takes something. A round that
-# took nothing ends such a loop, and what it saved stands: _vim_add_thread goes on behind the loop when it comes back
-# to the SPLIT. It was a path already seen, and dropped, so a lower branch of the body went first: `\(\|a\)*` over
-# `aa` was (0,2). vim says (0,0).
+# 1.3.0 (ADR 0016) — the mark of a loop whose body, from `lo` to the end of the program, can match nothing: 1 in bits
+# 8..15 of its SPLIT, 0 when each round takes something. A round that took nothing ends such a loop, and what it saved
+# stands: _vim_add_thread goes on behind the loop when it comes back to the SPLIT. It was a path already seen, and
+# dropped, so a lower branch of the body went first: `\(\|a\)*` over `aa` was (0,2). vim says (0,0). A lazy loop needs
+# no mark: its SPLIT goes behind the loop first.
 fn _vim_loop_mark(lo, lazy): i64 {
+    if (lazy == 1) { return 0; }
     _vim_m_gen = _vim_m_gen + 1;
-    if (_nfa_nullable(_vim_instr_base, lo, _vim_instr_n, _VIM_EATS, _vim_m_lastgen, _vim_m_gen) == 0) { return 0; }
-    return 1 + lazy;
+    return _nfa_nullable(_vim_instr_base, lo, _vim_instr_n, _VIM_EATS, _vim_m_lastgen, _vim_m_gen);
 }
 
 # x\+ -> body ; SPLIT body, exit (greedy) | SPLIT exit, body (lazy). The body runs from `lo` to the end of the program.
 fn _vim_apply_plus(lo, lazy): i64 {
     var mark = _vim_loop_mark(lo, lazy);
     var out = _vim_instr_n + 1;
-    if (lazy == 1) { _vim_emit_raw(_vim_w0(VIM_OP_SPLIT, mark, out), lo); }
+    if (lazy == 1) { _vim_emit_split(out, lo); }
     else            { _vim_emit_raw(_vim_w0(VIM_OP_SPLIT, mark, lo), out); }
     return 0;
 }
@@ -1319,12 +1319,9 @@ fn _vim_add_thread(list_base, pc, input, input_len, pos, saves, instrs): i64 {
     var w0 = load64(off);
     if (load64(_vim_m_lastgen + pc * 8) == _vim_m_gen) {
         # 1.3.0 — the second time at a loop's SPLIT without a character between: this round took nothing, so the loop is
-        # done, on the arm that leaves it (_vim_loop_mark). Any other pc has its thread.
-        var over = w0 & 0xFFFF;
-        if (over == (VIM_OP_SPLIT | 256)) { pc = load64(off + 8); }
-        elif (over == (VIM_OP_SPLIT | 512)) { pc = (w0 >> 32) & 0xFFFFFFFF; }
-        else { return 0; }
-        return _vim_add_thread(list_base, pc, input, input_len, pos, saves, instrs);
+        # done: go on behind it (_vim_loop_mark). Any other pc has its thread.
+        if ((w0 & 0xFFFF) != (VIM_OP_SPLIT | 256)) { return 0; }
+        return _vim_add_thread(list_base, load64(off + 8), input, input_len, pos, saves, instrs);
     }
     store64(_vim_m_lastgen + pc * 8, _vim_m_gen);
     var op = w0 & 0xFF;

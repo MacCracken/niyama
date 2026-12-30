@@ -200,6 +200,7 @@ fn main() {
     is(RE2, "^[^é]$", "e", "0,1");
     is(RE2, "[α-ω]+", "aβγΩ", "1,5");
     is(RE2, "[a-é]+", "1aãéê", "1,6");
+    is(RE2, "[a-é]", "µ", "0,2");
     is(RE2, "[é-ñü]+", "éêñòü", "0,6");
     is(RE2, "[üé-ñà]+", "àéêñüý", "0,10");
     is(RE2, "[日本]+", "x本日語", "1,7");
@@ -216,6 +217,7 @@ fn main() {
     is(RE2, "(?:[é]a){2,}", "éaéaéa", "0,9");
     is(RE2, "[é][α]", "éα", "0,4");
     is(RE2, "[α-γε-ηβ-ζ]+", "αβγδεζηθ", "0,14");
+    is(RE2, "[βδωλγ]+", "βγδλωε", "0,10");
     is(RE2, "[ω-α]", "α", "E1");
     is(RE2, "[é-e]", "e", "E1");
     is(RE2, "[é", "é", "E1");
@@ -443,6 +445,7 @@ fn main() {
     is(M, "\\<カ", "かカ", "3,6");
     is(M, "\\<가", "a가", "1,4");
     is(M, "\\<", "。、", "-");
+    is(M, "\\<", "؟", "-");
     is(VM, "<é>", "aé é", "4,6");
     is(VN, "\\<é\\>", "aé é", "4,6");
     is(M, "\\w\\+", "éab", "2,4");
@@ -470,6 +473,7 @@ fn main() {
     is(VM, "[é]+", "aéé", "1,5");
     is(NM, "\\[é]\\+", "aéé", "1,5");
     is(VN, "\\[^é]\\+", "aéé", "0,1");
+    assert_eq(_nfa_rng_n, 1, "a pattern has its own ranges alone");
     is(M, big, "丁一", "3,6");
 
     # A round that took nothing ends its loop, in vim's new engine, the one it uses by itself. (The old one goes on.)
@@ -499,6 +503,7 @@ fn main() {
     is(M, "\\(\\P{L}\\)*", "12a", "0,2 1,2");
     is(M, "\\(ab\\|c\\)*", "abcab", "0,5 3,5");
     is(M, "\\(a\\)\\{2,}", "aaaa", "0,4 3,4");
+    is(M, "\\(a\\)\\{2,}", "aaa", "0,3 2,3");
     is(M, "\\(a\\)\\{-2,}", "aaaa", "0,2 1,2");
     eats = (1 << VIM_OP_CHAR) | (1 << VIM_OP_ANY) | (1 << VIM_OP_CLASS) | (1 << VIM_OP_NCLASS) | (1 << VIM_OP_UPROP);
     eats = eats | (1 << VIM_OP_NUPROP) | (1 << VIM_OP_UCHAR) | (1 << _VIM_OP_UCLASS) | (1 << _VIM_OP_NUCLASS);
@@ -544,16 +549,19 @@ fn main() {
     is(PU, "(?i)(k)\\1", "k\xe2\x84\xaa", "0,4 0,1");
     is(PU, "(?i)(\xe2\x84\xaa)\\1", "\xe2\x84\xaak", "0,4 0,3");
     is(PU, "(?i)(日)\\1", "日日", "0,6 0,3");
+    var ci_e = niyama_pcre_compile("(?i)(a)\\1");
+    assert_eq(niyama_pcre_search_at(ci_e, "aA", 1, 0), 0 - 1, "a subject ends where its length says");
+    assert_eq(niyama_pcre_search_at(ci_e, "aA", 2, 0), 0, "...");
     # Bytes that are no character are themselves.
     is(PCRE, "(?i)(\xff)\\1", "\xff\xfe", "-");
     is(PCRE, "(?i)(\xff)\\1", "\xff\xff", "0,2 0,1");
     is(PCRE, "(?i)(.)(.)\\1", "éé", "0,3 0,1 1,2");
-    # The compare is charged: this one would read 20 million bytes for a budget of a million steps.
-    var ci_h = niyama_pcre_compile("(?i)(a*)\\1b");
+    # The compare is charged: this one reads 50 million bytes before it has its answer, in some 60,000 steps.
+    var ci_h = niyama_pcre_compile("^(?i)(a*)\\1$");
     var ci_s = alloc(20001);
     memset(ci_s, 97, 20000);
     store8(ci_s + 20000, 0);
-    assert_eq(niyama_pcre_search(ci_h, ci_s), 0 - 1, "(?i)(a*)\\1b over 20,000 a");
+    assert_eq(niyama_pcre_search(ci_h, ci_s), 0 - 1, "^(?i)(a*)\\1$ over 20,000 a");
     assert(niyama_pcre_last_step_count() > 1000000, "... runs into the step limit");
 
     # A group is set when it closes, so a backreference inside it is the text of the round before.
@@ -569,6 +577,7 @@ fn main() {
     is(PCRE, "(a(?=\\1)|b\\1)+", "aba", "-");
     is(PCRE, "((a)|b\\1)+", "aba", "0,3 1,3 0,1");
     is(PCRE, "((a|b\\2)\\1?)+", "aabaaba", "0,5 2,5 2,4");
+    is(PCRE, "(x(a|\\2b)|\\1y)+$", "xaxay", "0,5 2,5 1,2");
     is(PCRE, "(a|b\\1|c\\1\\1)+", "abacabaaba", "0,3 1,3");
     is(PCRE, "^(?:(x|y\\1)z)+$", "xzyxzyyxz", "0,9 5,8");
     is(PCRE, "(?|(a)|(b\\1))+", "aba", "0,3 1,3");
@@ -585,6 +594,7 @@ fn main() {
     is(PCRE, "(?<n>a|b\\1(?P>n)?)+", "abaa", "0,4 1,4");
     is(PCRE, "(?<n>a|b(?P>n)\\1)+", "abaa", "0,4 1,4");
     is(PCRE, "(?<n>.(?P>n)?\\1)", "abab", "-");
+    is(PCRE, "^(?<n>(?:b|(a|y(?P>n)x))\\2)+$", "aaybaxybax", "0,10 2,10 2,6");
     # A group that nobody asks for while it is open is what it was.
     is(PCRE, "(a)\\1", "aa", "0,2 0,1");
     is(PCRE, "(a|b)+\\1", "abb", "0,3 1,2");
@@ -616,6 +626,7 @@ fn main() {
     is(BRE, "[[.a.]]\\{2\\}", "aaa", "0,2");
     is(BRE, "[[=a=]-c]", "b", "E1");
     is(BRE, "[a-[=c=]]", "b", "E1");
+    is(BRE, "[A-[=c=]]", "B", "E1");
     is(BRE, "[[.c.]-a]", "b", "E1");
     is(BRE, "[[.a.]-[.b.]-c]", "b", "E1");
     is(BRE, "[[.ab.]]", "a", "E1");
@@ -624,6 +635,7 @@ fn main() {
     is(BRE, "[[==]]", "=", "E1");
     is(BRE, "[[.é.]]", "é", "E1");
     is(BRE, "[[=a.]]", "a", "E1");
+    is(BRE, "[[.a.b]", "a", "E1");
     is(BRE, "[[.a]", "a", "E1");
     is(BRE, "[a[.]", "[", "E1");
     is(BRE, "[a[=]", "=", "E1");

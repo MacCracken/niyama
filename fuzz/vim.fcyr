@@ -67,7 +67,7 @@ fn gen_input(buf, n) {
 # pattern that matches) and a subject over ASCII, a two-byte and a
 # three-byte codepoint, and a lone continuation byte.
 var _toks_a = "a#b#.#*#\\+#\\=#\\{-\\}#\\{1,2\\}#\\(#\\)#\\|#[ab]#[^a]#^";
-var _toks_b = "$#\\<#\\>#\\zs#\\ze#\\w#\\s#é#€#\\p{L}# #a*#.*#\\(a\\|b\\)";
+var _toks_b = "$#\\<#\\>#\\zs#\\ze#\\w#\\s#é#€#\\p{L}# #a*#.*#\\(a\\|b\\)#[é]#[^é]#[a-€]#\\(\\|a\\)*#<#>#\\n";
 var _toks = 0;
 var _tok_off = 0;
 var _tok_len = 0;

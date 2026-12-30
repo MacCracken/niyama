@@ -160,9 +160,11 @@ fn put_piece(buf, n, d) {
     return put_q(buf, put(buf, n, ")"));
 }
 
-# A random pattern: a named group, counted or not, then two pieces.
+# A random pattern: a named group, counted or not, then two pieces. One in four is under (?i), and so its `\1`.
 fn gen_nested(buf) {
-    var n = put_piece(buf, put(buf, 0, "(?:(?<x>a|"), 2);
+    var n = 0;
+    if (pick(4) == 0) { n = put(buf, 0, "(?i)"); }
+    n = put_piece(buf, put(buf, n, "(?:(?<x>a|"), 2);
     n = put_q(buf, put(buf, n, ")"));
     n = put_piece(buf, n, 1);
     n = put_q(buf, put(buf, n, ")"));
