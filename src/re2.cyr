@@ -1416,11 +1416,7 @@ fn _re2_pike_exec(nfa, input, input_len, from, anchored): i64 {
     # after the name table.
     var lits = nfa + load64(nfa + RE2_OFF_NAMES_OFF) + RE2_MAX_NAMES * RE2_NAME_SLOT_SIZE;
     if (load64(lits) != 0) {
-        if (_nfa_lits_ok(lits, input, from, input_len) == 0) {
-            store64(nfa + RE2_OFF_MATCH_START, 0 - 1);
-            store64(nfa + RE2_OFF_MATCH_END,   0 - 1);
-            return 0 - 1;
-        }
+        if (_nfa_lits_ok(lits, input, from, input_len) == 0) { return _nfa_no_match(nfa); }
     }
     var longest = load64(nfa + RE2_OFF_FLAGS) & RE2_FLAG_LONGEST;
     var saves_scratch = _re2_m_saves;
@@ -1610,9 +1606,7 @@ fn _re2_pike_exec(nfa, input, input_len, from, anchored): i64 {
         store64(nfa + RE2_OFF_MATCH_END,   best_end);
         return best_start;
     }
-    store64(nfa + RE2_OFF_MATCH_START, 0 - 1);
-    store64(nfa + RE2_OFF_MATCH_END,   0 - 1);
-    return 0 - 1;
+    return _nfa_no_match(nfa);
 }
 
 # === Public API ======================================================
@@ -1642,24 +1636,25 @@ fn niyama_re2_search_at(nfa, s, len, from): i64 {
     if (nfa == 0) { return 0 - 1; }
     # v1.0.9 — `from` is caller-supplied and was never validated; a negative
     # value walked the matcher backwards off the front of the subject buffer.
-    if (from < 0) { return 0 - 1; }
-    if (len < 0) { return 0 - 1; }
+    if (from < 0) { return _nfa_no_match(nfa); }
+    if (len < 0) { return _nfa_no_match(nfa); }
     # 1.2.0 — past the end there is nothing to search. The old per-offset loop
     # never ran there; the single pass would seed a thread beyond the subject.
-    if (from > len) { return 0 - 1; }
+    if (from > len) { return _nfa_no_match(nfa); }
     return _re2_pike_exec(nfa, s, len, from, 0);
 }
 
-# Start of group `n` (0 = the whole match) from the last successful match /
-# search on this NFA, or -1 when it did not participate.
+# Start of group `n` (0 = the whole match) in the last match / search on this NFA.
+# -1 when the group took no part in it, or when it found nothing (1.3.0; the spans
+# of the match before stayed readable until then).
 fn niyama_re2_group_start(nfa, n): i64 {
     if (nfa == 0)        { return 0 - 1; }
     if (n < 0 || n > 9)  { return 0 - 1; }
     return load64(nfa + RE2_OFF_SAVES + n * 16);
 }
 
-# End (exclusive) of group `n` from the last successful match / search on this
-# NFA, or -1 when it did not participate.
+# End (exclusive) of group `n` in the last match / search on this NFA,
+# or -1 as for its start.
 fn niyama_re2_group_end(nfa, n): i64 {
     if (nfa == 0)        { return 0 - 1; }
     if (n < 0 || n > 9)  { return 0 - 1; }

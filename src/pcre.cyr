@@ -2673,9 +2673,6 @@ fn _pcre_run_at(nfa, input, input_len, from): i64 {
         }
         store64(nfa + PCRE_OFF_MATCH_START, load64(saves));
         store64(nfa + PCRE_OFF_MATCH_END,   r);
-    } else {
-        store64(nfa + PCRE_OFF_MATCH_START, 0 - 1);
-        store64(nfa + PCRE_OFF_MATCH_END,   0 - 1);
     }
     return r;
 }
@@ -2689,6 +2686,7 @@ fn niyama_pcre_match(nfa, s): i64 {
     var r = _pcre_run_at(nfa, s, len, 0);
     _pcre_end_match();
     if (r >= 0) { return 1; }
+    _nfa_no_match(nfa);
     return 0;
 }
 
@@ -2706,8 +2704,8 @@ fn niyama_pcre_search_at(nfa, s, len, from): i64 {
     if (nfa == 0) { return 0 - 1; }
     # v1.0.9 — `from` is caller-supplied and was never validated; a negative
     # value walked the matcher backwards off the front of the subject buffer.
-    if (from < 0) { return 0 - 1; }
-    if (len < 0) { return 0 - 1; }
+    if (from < 0) { return _nfa_no_match(nfa); }
+    if (len < 0) { return _nfa_no_match(nfa); }
     _pcre_begin_match(nfa);
     var i = from;
     while (i <= len) {
@@ -2722,31 +2720,32 @@ fn niyama_pcre_search_at(nfa, s, len, from): i64 {
         # leave the error for niyama_pcre_last_error() (CHANGELOG 1.1.0).
         if (_pcre_err != PCRE_E_OK) {
             _pcre_end_match();
-            return 0 - 1;
+            return _nfa_no_match(nfa);
         }
         # 1.2.4 — the budget is the call's, so once it is spent every later start
         # gives up on its first step. The answer is -1 already; the loop used to
         # visit every remaining offset to say so.
         if (_pcre_step_count > _pcre_step_limit) {
             _pcre_end_match();
-            return 0 - 1;
+            return _nfa_no_match(nfa);
         }
         i = i + 1;
     }
     _pcre_end_match();
-    return 0 - 1;
+    return _nfa_no_match(nfa);
 }
 
-# Start of group `n` (0 = the whole match, moved by `\K`) from the last
-# successful match / search on this NFA, or -1 when it did not participate.
+# Start of group `n` (0 = the whole match, moved by `\K`) in the last match / search on this NFA.
+# -1 when the group took no part in it, or when it found nothing (1.3.0; the spans
+# of the match before stayed readable until then).
 fn niyama_pcre_group_start(nfa, n): i64 {
     if (nfa == 0)        { return 0 - 1; }
     if (n < 0 || n > 9)  { return 0 - 1; }
     return load64(nfa + PCRE_OFF_SAVES + n * 16);
 }
 
-# End (exclusive) of group `n` from the last successful match / search on this
-# NFA, or -1 when it did not participate.
+# End (exclusive) of group `n` in the last match / search on this NFA,
+# or -1 as for its start.
 fn niyama_pcre_group_end(nfa, n): i64 {
     if (nfa == 0)        { return 0 - 1; }
     if (n < 0 || n > 9)  { return 0 - 1; }

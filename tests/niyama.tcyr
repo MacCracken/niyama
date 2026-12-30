@@ -22,6 +22,65 @@ include "src/re2.cyr"
 include "src/pcre.cyr"
 include "src/vim.cyr"
 
+# One call for the four regex engines: `e` is 0 bre, 1 re2, 2 pcre, 3 vim. Each has its own handles.
+fn t_compile(e, pat) {
+    if (e == 0) { return niyama_bre_compile(pat); }
+    if (e == 1) { return niyama_re2_compile(pat); }
+    if (e == 2) { return niyama_pcre_compile(pat); }
+    return niyama_vim_compile(pat);
+}
+fn t_matches(e, h, s) {
+    if (e == 0) { return niyama_bre_match(h, s); }
+    if (e == 1) { return niyama_re2_match(h, s); }
+    if (e == 2) { return niyama_pcre_match(h, s); }
+    return niyama_vim_match(h, s);
+}
+fn t_search_at(e, h, s, len, from) {
+    if (e == 0) { return niyama_bre_search_at(h, s, len, from); }
+    if (e == 1) { return niyama_re2_search_at(h, s, len, from); }
+    if (e == 2) { return niyama_pcre_search_at(h, s, len, from); }
+    return niyama_vim_search_at(h, s, len, from);
+}
+fn t_gs(e, h, n) {
+    if (e == 0) { return niyama_bre_group_start(h, n); }
+    if (e == 1) { return niyama_re2_group_start(h, n); }
+    if (e == 2) { return niyama_pcre_group_start(h, n); }
+    return niyama_vim_group_start(h, n);
+}
+fn t_ge(e, h, n) {
+    if (e == 0) { return niyama_bre_group_end(h, n); }
+    if (e == 1) { return niyama_re2_group_end(h, n); }
+    if (e == 2) { return niyama_pcre_group_end(h, n); }
+    return niyama_vim_group_end(h, n);
+}
+
+# How many of the 20 group ends hold a place in the subject.
+fn t_spans(e, h) {
+    var n = 0;
+    var k = 0;
+    while (k < 10) {
+        if (t_gs(e, h, k) >= 0) { n = n + 1; }
+        if (t_ge(e, h, k) >= 0) { n = n + 1; }
+        k = k + 1;
+    }
+    return n;
+}
+
+# Find `xab` with `h` (groups 0 to 2 are set), then miss in way `how`; returns t_spans, or -1 when a step went wrong.
+fn t_after(e, h, how) {
+    if (t_search_at(e, h, "xab", 3, 0) != 1) { return 0 - 1; }
+    if (t_spans(e, h) != 6) { return 0 - 1; }
+    var r = 0 - 1;
+    if (how == 0)   { r = t_search_at(e, h, "zzz", 3, 0); }
+    elif (how == 1) { r = t_matches(e, h, "xab") - 1; }
+    elif (how == 2) { r = t_search_at(e, h, "xab", 3, 0 - 1); }
+    elif (how == 3) { r = t_search_at(e, h, "xab", 0 - 1, 0); }
+    elif (how == 4) { r = t_search_at(e, h, "xab", 3, 4); }
+    else            { r = t_search_at(e, h, "xa", 2, 0); }
+    if (r != 0 - 1) { return 0 - 1; }
+    return t_spans(e, h);
+}
+
 # Run every test group; the exit code is the failure count.
 fn main() {
     alloc_init();
@@ -94,6 +153,58 @@ fn main() {
     assert_eq(niyama_vim_match(niyama_vim_compile("\\(ab\\)\\{2\\}"), "abab"), 1, "vim brace copy path");
     assert_eq(niyama_bre_match(niyama_bre_compile("\\(ab\\)\\{2\\}"), "abab"), 1, "bre brace copy path");
     assert_eq(niyama_pcre_match(niyama_pcre_compile("(?:ab){2}"), "abab"), 1, "pcre brace copy path");
+
+    # === 1.3.0 — a call that finds nothing leaves no groups (ADR 0016) ====
+    # They kept the spans of the match before, in all four engines.
+    test_group("groups-after-a-miss");
+    assert_eq(_NFA_OFF_MATCH_START, BRE_OFF_MATCH_START, "bre: match start is where the shared clear is");
+    assert_eq(_NFA_OFF_MATCH_END, BRE_OFF_MATCH_END, "... and match end");
+    assert_eq(BRE_OFF_SAVES, BRE_OFF_MATCH_START + 16, "... and the groups behind them");
+    assert_eq(RE2_OFF_MATCH_START * 65536 + RE2_OFF_MATCH_END * 256 + RE2_OFF_SAVES, 2633784, "re2: the same three");
+    assert_eq(PCRE_OFF_MATCH_START * 65536 + PCRE_OFF_MATCH_END * 256 + PCRE_OFF_SAVES, 2633784, "pcre");
+    assert_eq(VIM_OFF_MATCH_START * 65536 + VIM_OFF_MATCH_END * 256 + VIM_OFF_SAVES, 2633784, "vim");
+    assert_eq(BRE_MAX_SAVES + RE2_MAX_SAVES + PCRE_MAX_SAVES + VIM_MAX_SAVES, 80, "20 save slots in each");
+    var ge = 0;
+    while (ge < 4) {
+        # `z*` in front: `b` is a required literal and no first byte, so a subject without one never runs a thread.
+        var gp = "z*(a)(b)";
+        if (ge == 0 || ge == 3) { gp = "z*\\(a\\)\\(b\\)"; }
+        var gh = t_compile(ge, gp);
+        assert_eq(t_after(ge, gh, 0), 0, "a search that finds nothing");
+        assert_eq(t_after(ge, gh, 1), 0, "a match that fails");
+        assert_eq(t_after(ge, gh, 2), 0, "from below 0");
+        assert_eq(t_after(ge, gh, 3), 0, "len below 0");
+        assert_eq(t_after(ge, gh, 4), 0, "from past len");
+        assert_eq(t_after(ge, gh, 5), 0, "a subject without the b");
+        # A class at the end: no literal is required, so the matcher itself answers.
+        gp = "(a)([bc])$";
+        if (ge == 0 || ge == 3) { gp = "\\(a\\)\\([bc]\\)$"; }
+        gh = t_compile(ge, gp);
+        assert_eq(t_after(ge, gh, 0), 0, "with no literal to look for: a search");
+        assert_eq(t_after(ge, gh, 1), 0, "... a match");
+        assert_eq(t_after(ge, gh, 5), 0, "... half of a match");
+        ge = ge + 1;
+    }
+    # The two that can give up: the budget runs out in a search that would have matched.
+    var gu = niyama_bre_compile("\\(a\\)\\1");
+    assert_eq(niyama_bre_search(gu, "aa"), 0, "bre: aa");
+    niyama_bre_set_step_limit(3);
+    assert_eq(niyama_bre_search(gu, "baa"), 0 - 1, "... and the budget runs out");
+    niyama_bre_set_step_limit(1000000);
+    assert_eq(niyama_bre_last_error(), BRE_E_STEP_LIMIT, "... it says so");
+    assert_eq(t_spans(0, gu), 0, "... and no group is left");
+    assert_eq(niyama_bre_search(gu, "baab"), 1, "a hit behind it");
+    assert_eq(t_spans(0, gu), 4, "... has its groups");
+    assert_eq(niyama_bre_match(gu, "b"), 0, "bre: a backreference that does not match");
+    assert_eq(t_spans(0, gu), 0, "... leaves no group either");
+    var gc = niyama_pcre_compile("(a)\\1");
+    assert_eq(niyama_pcre_search(gc, "aa"), 0, "pcre: aa");
+    niyama_pcre_set_step_limit(3);
+    assert_eq(niyama_pcre_search(gc, "baa"), 0 - 1, "... and the budget runs out");
+    niyama_pcre_set_step_limit(1000000);
+    assert_eq(t_spans(2, gc), 0, "... and no group is left");
+    assert_eq(niyama_pcre_search(gc, "baab"), 1, "a hit behind it");
+    assert_eq(t_spans(2, gc), 4, "... has its groups");
 
     return assert_summary();
 }
