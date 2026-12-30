@@ -914,84 +914,64 @@ fn _re2_apply_simple_q(atom_start, op_char): i64 {
         lazy = 1;
         _re2_pos = _re2_pos + 1;
     }
-    if (op_char == 42) {
-        # a* -> SPLIT body, exit ; body ; JMP back ; exit
-        # v1.0.9 — the shift grows the program by one slot WITHOUT going through
-        # _re2_emit_raw, so it bypasses that function's MAX_INSTRS ceiling. Without
-        # this guard a deeply-nested pattern walks _re2_instr_n past the end of the
-        # NFA's instruction region and _re2_shift_right writes out of bounds.
-        if (_re2_instr_n >= RE2_MAX_INSTRS) { _re2_err = RE2_E_TOO_LARGE; return 0; }
-        _re2_shift_right(atom_start, atom_end);
-        _re2_shift_targets_one(atom_start, atom_end);
-        _re2_instr_n = _re2_instr_n + 1;
-        var body_pc = atom_start + 1;
-        if (lazy == 1) {
-            store64(_re2_instr_base + atom_start * 16, _re2_w0(RE2_OP_SPLIT, 0, 0));
-            store64(_re2_instr_base + atom_start * 16 + 8, body_pc);
-        } else {
-            store64(_re2_instr_base + atom_start * 16, _re2_w0(RE2_OP_SPLIT, 0, body_pc));
-            store64(_re2_instr_base + atom_start * 16 + 8, 0);
-        }
-        _re2_emit_jmp(atom_start);
-        var exit_pc = _re2_instr_n;
-        if (lazy == 1) { _re2_patch_arg1(atom_start, exit_pc); }
-        else            { _re2_patch_arg2(atom_start, exit_pc); }
-    }
-    elif (op_char == 43) {
-        # a+ -> body ; SPLIT body, exit (greedy) | SPLIT exit, body (lazy)
-        if (lazy == 1) {
-            var s = _re2_emit_split(0, atom_start);
-            _re2_patch_arg1(s, _re2_instr_n);
-        } else {
-            var s2 = _re2_emit_split(atom_start, 0);
-            _re2_patch_arg2(s2, _re2_instr_n);
-        }
-    }
-    elif (op_char == 63) {
-        # a? -> SPLIT body, exit (greedy) | SPLIT exit, body (lazy)
-        # v1.0.9 — the shift grows the program by one slot WITHOUT going through
-        # _re2_emit_raw, so it bypasses that function's MAX_INSTRS ceiling. Without
-        # this guard a deeply-nested pattern walks _re2_instr_n past the end of the
-        # NFA's instruction region and _re2_shift_right writes out of bounds.
-        if (_re2_instr_n >= RE2_MAX_INSTRS) { _re2_err = RE2_E_TOO_LARGE; return 0; }
-        _re2_shift_right(atom_start, atom_end);
-        _re2_shift_targets_one(atom_start, atom_end);
-        _re2_instr_n = _re2_instr_n + 1;
-        var body = atom_start + 1;
-        if (lazy == 1) {
-            store64(_re2_instr_base + atom_start * 16, _re2_w0(RE2_OP_SPLIT, 0, 0));
-            store64(_re2_instr_base + atom_start * 16 + 8, body);
-            _re2_patch_arg1(atom_start, _re2_instr_n);
-        } else {
-            store64(_re2_instr_base + atom_start * 16, _re2_w0(RE2_OP_SPLIT, 0, body));
-            store64(_re2_instr_base + atom_start * 16 + 8, _re2_instr_n);
-        }
+    if (op_char == 42) { _re2_apply_star(atom_start, lazy); }
+    elif (op_char == 43) { _re2_apply_plus(atom_start, lazy); }
+    else { _re2_apply_quest(atom_start, lazy); }
+    return 0;
+}
+
+# x+ -> body ; SPLIT body, exit (greedy) | SPLIT exit, body (lazy). The body runs from `lo` to the end of the program.
+fn _re2_apply_plus(lo, lazy): i64 {
+    if (lazy == 1) {
+        var s = _re2_emit_split(0, lo);
+        _re2_patch_arg1(s, _re2_instr_n);
+    } else {
+        var s2 = _re2_emit_split(lo, 0);
+        _re2_patch_arg2(s2, _re2_instr_n);
     }
     return 0;
 }
 
-fn _re2_apply_star_inline(body_start, lazy): i64 {
-    var body_end = _re2_instr_n;
+# x? -> SPLIT body, exit (greedy) | SPLIT exit, body (lazy), in front of the body that runs from `lo` to the end.
+fn _re2_apply_quest(lo, lazy): i64 {
+    var hi = _re2_instr_n;
     # v1.0.9 — the shift grows the program by one slot WITHOUT going through
     # _re2_emit_raw, so it bypasses that function's MAX_INSTRS ceiling. Without
     # this guard a deeply-nested pattern walks _re2_instr_n past the end of the
     # NFA's instruction region and _re2_shift_right writes out of bounds.
-    if (_re2_instr_n >= RE2_MAX_INSTRS) { _re2_err = RE2_E_TOO_LARGE; return 0; }
-    _re2_shift_right(body_start, body_end);
-    _re2_shift_targets_one(body_start, body_end);
-    _re2_instr_n = _re2_instr_n + 1;
-    var body_pc = body_start + 1;
+    if (hi >= RE2_MAX_INSTRS) { _re2_err = RE2_E_TOO_LARGE; return 0; }
+    _re2_shift_right(lo, hi);
+    _re2_shift_targets_one(lo, hi);
+    _re2_instr_n = hi + 1;
     if (lazy == 1) {
-        store64(_re2_instr_base + body_start * 16, _re2_w0(RE2_OP_SPLIT, 0, 0));
-        store64(_re2_instr_base + body_start * 16 + 8, body_pc);
+        store64(_re2_instr_base + lo * 16, _re2_w0(RE2_OP_SPLIT, 0, hi + 1));
+        store64(_re2_instr_base + lo * 16 + 8, lo + 1);
     } else {
-        store64(_re2_instr_base + body_start * 16, _re2_w0(RE2_OP_SPLIT, 0, body_pc));
-        store64(_re2_instr_base + body_start * 16 + 8, 0);
+        store64(_re2_instr_base + lo * 16, _re2_w0(RE2_OP_SPLIT, 0, lo + 1));
+        store64(_re2_instr_base + lo * 16 + 8, hi + 1);
     }
-    _re2_emit_jmp(body_start);
-    var exit_pc = _re2_instr_n;
-    if (lazy == 1) { _re2_patch_arg1(body_start, exit_pc); }
-    else            { _re2_patch_arg2(body_start, exit_pc); }
+    return 0;
+}
+
+# 1.3.0 — a bit for each opcode that takes a character: CHAR ANY CLASS NCLASS, CHAR_CI, ANY_NONL and from UPROP on.
+var _RE2_EATS = 0x3F901E;
+
+# x* -> SPLIT body, exit ; body ; JMP back. 1.3.0 (ADR 0016) — when the body can match nothing it is `(x+)?`, as in RE2.
+# One SPLIT cannot be both the way in and the way on then: `(|a)*` over `aa` met it a second time at offset 0, by its
+# empty branch, dropped that path as one already seen, and went on with the `a`: (0,2). RE2 is done with the first: (0,0).
+fn _re2_apply_star(lo, lazy): i64 {
+    _re2_m_gen = _re2_m_gen + 1;
+    if (_nfa_nullable(_re2_instr_base, lo, _re2_instr_n, _RE2_EATS, _re2_m_lastgen, _re2_m_gen) == 1) {
+        _re2_apply_plus(lo, lazy);
+        _re2_apply_quest(lo, lazy);
+        return 0;
+    }
+    _re2_apply_quest(lo, lazy);
+    if (_re2_err != RE2_E_OK) { return 0; }
+    _re2_emit_jmp(lo);
+    # Out of the loop is one past the JMP.
+    if (lazy == 1) { _re2_patch_arg1(lo, _re2_instr_n); }
+    else            { _re2_patch_arg2(lo, _re2_instr_n); }
     return 0;
 }
 
@@ -1044,7 +1024,7 @@ fn _re2_apply_brace_q(atom_start): i64 {
             var ts = _re2_instr_n;
             _re2_tmpl_append(atom_start, tmpl_n);
             if (_re2_err != RE2_E_OK) { return 0; }
-            _re2_apply_star_inline(ts, lazy);
+            _re2_apply_star(ts, lazy);
         } else {
             var sn = 0;
             var k = 0;
@@ -1068,16 +1048,16 @@ fn _re2_apply_brace_q(atom_start): i64 {
         }
     } else {
         var k1 = 1;
+        var last = atom_start;
         while (k1 < n_min) {
+            last = _re2_instr_n;
             _re2_tmpl_append(atom_start, tmpl_n);
             if (_re2_err != RE2_E_OK) { return 0; }
             k1 = k1 + 1;
         }
         if (open_ended == 1) {
-            var ts2 = _re2_instr_n;
-            _re2_tmpl_append(atom_start, tmpl_n);
-            if (_re2_err != RE2_E_OK) { return 0; }
-            _re2_apply_star_inline(ts2, lazy);
+            # 1.3.0 — x{n,} is n copies with a `+` on the last, as in RE2. It was a copy more with a `*` on it.
+            _re2_apply_plus(last, lazy);
         } elif (n_max > n_min) {
             var sn2 = 0;
             var k2 = n_min;

@@ -374,6 +374,35 @@ fn _nfa_tmpl_reloc(tmpl, i, lo, n, delta): i64 {
     return w0;
 }
 
+# 1.3.0 — 1 when instructions [lo, hi) can be walked through to `hi` without taking a character: the body of a loop that
+# can go round on nothing. `eats` has a bit for each opcode that takes one. The pcs met are marked with `gen` in `mark`,
+# an engine's table of generations. One pass is enough: a loop is entered at its top alone, so what jumps back goes to a
+# pc that is marked already.
+fn _nfa_nullable(instrs, lo, hi, eats, mark, gen): i64 {
+    if (lo >= hi) { return 1; }
+    store64(mark + lo * 8, gen);
+    var pc = lo;
+    while (pc < hi) {
+        if (load64(mark + pc * 8) == gen) {
+            var w0 = load64(instrs + pc * 16);
+            var op = w0 & 0xFF;
+            if (((eats >> op) & 1) == 0) {
+                var t = pc + 1;
+                if (op == NFA_OP_JMP || op == NFA_OP_SPLIT) { t = (w0 >> 32) & 0xFFFFFFFF; }
+                if (t >= hi) { return 1; }
+                store64(mark + t * 8, gen);
+                if (op == NFA_OP_SPLIT) {
+                    t = load64(instrs + pc * 16 + 8);
+                    if (t >= hi) { return 1; }
+                    store64(mark + t * 8, gen);
+                }
+            }
+        }
+        pc = pc + 1;
+    }
+    return 0;
+}
+
 # Zero a 32-byte class bitmap in place. The bounds check against the engine's
 # MAX_CLASSES stays with the caller, which owns the counter and the error code.
 fn _nfa_zero_class(class_base, ci): i64 {

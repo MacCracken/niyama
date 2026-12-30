@@ -1,0 +1,169 @@
+# niyama test suite — the rules of each flavor (1.3.0, ADR 0016 § 5).
+#
+# Each row was asked of the flavor's own tool: RE2 2026-12, PCRE2 10.50, GNU grep 3.12 with GNU sed 4.10, and vim 9.2 with
+# both its engines. A row holds the whole answer: the match and every group.
+
+include "lib/alloc.cyr"
+include "lib/string.cyr"
+include "lib/assert.cyr"
+include "lib/vec.cyr"
+include "lib/str.cyr"
+include "lib/unicode/categories.cyr"
+include "lib/unicode/casefold.cyr"
+include "lib/unicode/normalize.cyr"
+include "lib/mmap.cyr"
+include "src/keep.cyr"
+include "src/nfa_edit.cyr"
+include "src/posix_classes.cyr"
+include "src/unicode_props.cyr"
+include "src/bre.cyr"
+include "src/re2.cyr"
+include "src/pcre.cyr"
+include "src/vim.cyr"
+
+# The engines: 0 to 3 are vim's modes (VIM_MODE_*), then these.
+var BRE = 4;
+var RE2 = 5;
+var PCRE = 6;
+var LONG = 7;           # re2 with RE2_FLAG_LONGEST
+
+# Compile `pat` for engine `e`.
+fn t_open(e, pat) {
+    if (e == BRE)  { return niyama_bre_compile(pat); }
+    if (e == RE2)  { return niyama_re2_compile(pat); }
+    if (e == PCRE) { return niyama_pcre_compile(pat); }
+    if (e == LONG) { return niyama_re2_compile_opts(pat, RE2_FLAG_LONGEST); }
+    return niyama_vim_compile_opts(pat, e);
+}
+# The code of its last compile.
+fn t_code(e) {
+    if (e == BRE)  { return niyama_bre_last_error(); }
+    if (e == PCRE) { return niyama_pcre_last_error(); }
+    if (e >= RE2)  { return niyama_re2_last_error(); }
+    return niyama_vim_last_error();
+}
+# Its search from the start of the subject.
+fn t_find(e, h, s) {
+    if (e == BRE)  { return niyama_bre_search(h, s); }
+    if (e == PCRE) { return niyama_pcre_search(h, s); }
+    if (e >= RE2)  { return niyama_re2_search(h, s); }
+    return niyama_vim_search(h, s);
+}
+# Where group `n` starts.
+fn t_gs(e, h, n) {
+    if (e == BRE)  { return niyama_bre_group_start(h, n); }
+    if (e == PCRE) { return niyama_pcre_group_start(h, n); }
+    if (e >= RE2)  { return niyama_re2_group_start(h, n); }
+    return niyama_vim_group_start(h, n);
+}
+# Where it ends.
+fn t_ge(e, h, n) {
+    if (e == BRE)  { return niyama_bre_group_end(h, n); }
+    if (e == PCRE) { return niyama_pcre_group_end(h, n); }
+    if (e >= RE2)  { return niyama_re2_group_end(h, n); }
+    return niyama_vim_group_end(h, n);
+}
+
+var _line = 0;          # the answer as text
+var _on = 0;
+# Append the digits of `n` to the answer.
+fn t_num(n) {
+    if (n < 0) { store8(_line + _on, 45); _on = _on + 1; n = 0 - n; }
+    if (n >= 10) { t_num(n / 10); }
+    store8(_line + _on, 48 + n % 10);
+    _on = _on + 1;
+    return 0;
+}
+# The answer of engine `e` to `pat` in `s`: `E` and the code, `-` for no match, or `start,end` of the match and of every
+# group up to the last that is set, a `.` for one that is not.
+fn t_answer(e, pat, s) {
+    if (_line == 0) { _line = alloc(512); }
+    _on = 0;
+    var h = t_open(e, pat);
+    if (h == 0) {
+        store8(_line, 69);
+        _on = 1;
+        t_num(t_code(e));
+    }
+    elif (t_find(e, h, s) < 0) { store8(_line, 45); _on = 1; }
+    else {
+        var last = 9;
+        while (last > 0 && t_gs(e, h, last) < 0 && t_ge(e, h, last) < 0) { last = last - 1; }
+        var g = 0;
+        while (g <= last) {
+            if (g > 0) { store8(_line + _on, 32); _on = _on + 1; }
+            if (t_gs(e, h, g) < 0 && t_ge(e, h, g) < 0) { store8(_line + _on, 46); _on = _on + 1; }
+            else {
+                t_num(t_gs(e, h, g));
+                store8(_line + _on, 44);
+                _on = _on + 1;
+                t_num(t_ge(e, h, g));
+            }
+            g = g + 1;
+        }
+    }
+    store8(_line + _on, 0);
+    return _line;
+}
+# One row: engine `e` answers `want` to `pat` in `s`. One that does not prints the subject and what it answered.
+fn is(e, pat, s, want) {
+    var got = t_answer(e, pat, s);
+    if (streq(got, want) == 0) {
+        println(s);
+        println(got);
+    }
+    return assert_eq(streq(got, want), 1, pat);
+}
+
+# Run every test group; the exit code is the failure count.
+fn main() {
+    alloc_init();
+
+    # A loop whose body can match nothing. RE2 compiles `x*` as `(x+)?` then, and so does niyama.
+    test_group("re2-loops-that-can-match-nothing");
+    is(RE2, "(|a)*", "aa", "0,0 0,0");
+    is(RE2, "(|a)+", "aa", "0,0 0,0");
+    is(RE2, "(|a){0,}", "aa", "0,0 0,0");
+    is(RE2, "(|a){1,}", "aa", "0,0 0,0");
+    is(RE2, "(|a){2,}", "aa", "0,0 0,0");
+    is(RE2, "(|a){3,}?$", "aa", "0,2 1,2");
+    is(RE2, "(|a)*", "", "0,0 0,0");
+    is(RE2, "(|a)*b", "aab", "0,3 1,2");
+    is(RE2, "(|a)*?b", "aab", "0,3 1,2");
+    is(RE2, "x(|a)*?$", "xaa", "0,3 2,3");
+    is(RE2, "(\\b|a)*", "aab", "0,0 0,0");
+    is(RE2, "(^|a)*", "aa", "0,0 0,0");
+    is(RE2, "((|a)*|b)*", "aab", "0,0 0,0 0,0");
+    is(RE2, "(a?)*?", "aa", "0,0");
+    is(RE2, "(a*)*", "aab", "0,2 0,2");
+    is(RE2, "(a*)*", "b", "0,0 0,0");
+    is(RE2, "(b?|.)*", "b a", "0,3 2,3");
+    is(RE2, "(?:|a)*(?:|b)*c", "aabbc", "0,5");
+    is(RE2, "(|\\p{L})*", "ab", "0,0 0,0");
+    is(LONG, "(|a)*", "aa", "0,2 1,2");
+    is(LONG, "(|a)*b", "aab", "0,3 1,2");
+    # A body that takes something is what it was, each kind of it.
+    is(RE2, "([^b])*", "aab", "0,2 1,2");
+    is(RE2, "(?i)(A)*", "aab", "0,2 1,2");
+    is(RE2, "(.)*", "aab", "0,3 2,3");
+    is(RE2, "(?s)(.)*", "a\nb", "0,3 2,3");
+    is(RE2, "(\\p{L})*", "aab", "0,3 2,3");
+    is(RE2, "(\\P{L})*", "12a", "0,2 1,2");
+    is(RE2, "(é)*", "ééa", "0,4 2,4");
+    is(RE2, "(?i)(É)*", "éÉa", "0,4 2,4");
+    is(RE2, "(ab|c)*", "abcab", "0,5 3,5");
+    is(RE2, "(a){2,}", "aaaa", "0,4 3,4");
+    is(RE2, "(a){2,}?", "aaaa", "0,2 1,2");
+    is(RE2, "(ab){1,}", "ababa", "0,4 2,4");
+    # Every opcode that takes a character has its bit, and no other has.
+    var eats = 0;
+    eats = eats | (1 << RE2_OP_CHAR) | (1 << RE2_OP_ANY) | (1 << RE2_OP_CLASS) | (1 << RE2_OP_NCLASS);
+    eats = eats | (1 << RE2_OP_CHAR_CI) | (1 << RE2_OP_ANY_NONL) | (1 << RE2_OP_UPROP) | (1 << RE2_OP_NUPROP);
+    eats = eats | (1 << RE2_OP_UCHAR) | (1 << RE2_OP_UCHAR_CI);
+    assert_eq(_RE2_EATS & ((1 << 20) - 1), eats, "re2: the opcodes that take a character");
+
+    return assert_summary();
+}
+
+var exit_code = main();
+syscall(60, exit_code);
