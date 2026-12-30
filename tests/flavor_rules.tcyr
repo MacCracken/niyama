@@ -414,6 +414,38 @@ fn main() {
     is(VM, "a|b\\zec", "a", "0,1");
     is(VN, "a\\|b\\zec", "a", "0,1");
 
+    # The ends of a word past ASCII, where no character was one of a word: `\<é` was nowhere, and `caf\>` was in café.
+    test_group("vim-words-past-ascii");
+    is(M, "\\<é", "é", "0,2");
+    is(M, "\\<é", "aé", "-");
+    is(M, "caf\\>", "café", "-");
+    is(M, "é\\>", "café", "3,5");
+    is(M, "\\<fé\\>", "café fé", "6,9");
+    is(M, "\\<\\S\\+\\>", "«été»", "2,7");
+    is(M, "\\<", "·é", "2,2");
+    is(M, "\\>", "é·", "2,2");
+    is(M, "\\<б", "аб б", "5,7");
+    is(M, "\\<x", "éx x", "4,5");
+    is(M, "x\\>", "xé x", "4,5");
+    is(M, "\\<", "µ", "0,0");
+    is(M, "\\<", "×", "0,0");
+    is(M, "\\<", "²", "-");
+    is(M, "x\\>", "x²", "0,1");
+    is(M, "x\\>", "x⁴", "0,1");
+    is(M, "x\\>", "x—y", "0,1");
+    is(M, "\\<", "€ ₂", "4,4");
+    is(M, "ñ\\>", "ñ̃x ñ̃", "-");
+    # A script of its own is a word of its own.
+    is(M, "\\<か", "漢字かな", "6,9");
+    is(M, "\\<字", "漢字かな", "-");
+    is(M, "字\\>", "漢字かな", "3,6");
+    is(M, "\\<カ", "かカ", "3,6");
+    is(M, "\\<가", "a가", "1,4");
+    is(M, "\\<", "。、", "-");
+    is(VM, "<é>", "aé é", "4,6");
+    is(VN, "\\<é\\>", "aé é", "4,6");
+    is(M, "\\w\\+", "éab", "2,4");
+
     return assert_summary();
 }
 
