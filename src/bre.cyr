@@ -407,11 +407,33 @@ fn _bre_lit_byte(): i64 {
     return c;
 }
 
+# 1.3.0 (ADR 0016) — 1 when `[.` or `[=` (`kind` 46 or 61) stands at _bre_pos: in a bracket it opens a collating
+# symbol or an equivalence class (XBD 9.3.5).
+fn _bre_named_at(kind): i64 {
+    if (_bre_pos + 1 >= _bre_pat_len) { return 0; }
+    if (load8(_bre_pat + _bre_pos) != 91) { return 0; }
+    if (load8(_bre_pat + _bre_pos + 1) != kind) { return 0; }
+    return 1;
+}
+
+# The byte that `[.x.]` or `[=x=]` at _bre_pos stands for: x, whatever it is, `]` and `-` too. In niyama's bytes no
+# symbol has a longer name and no character an equal, so anything but one byte is a syntax error, as GNU grep's
+# *Invalid collation character* is, and so is one that does not close. Until 1.2.6 the two signs were characters.
+fn _bre_named_byte(kind): i64 {
+    var p = _bre_pat + _bre_pos;
+    if (_bre_pos + 5 > _bre_pat_len) { _bre_err = BRE_E_SYNTAX; return 0; }
+    if (load8(p + 3) != kind || load8(p + 4) != 93) { _bre_err = BRE_E_SYNTAX; return 0; }
+    _bre_pos = _bre_pos + 5;
+    return load8(p + 2);
+}
+
 # The byte at _bre_pos in a bracket: itself. A backslash is an ordinary character there (POSIX XBD 9.3.5; GNU grep), so
-# `[\n]` is a backslash or an n and `[^\/]` leaves out both. Until 1.2.6 it was an escape (1.3.0, ADR 0016).
+# `[\n]` is a backslash or an n and `[^\/]` leaves out both. Until 1.2.6 it was an escape (1.3.0, ADR 0016). A
+# collating symbol `[.x.]` is the byte x.
 fn _bre_class_byte(): i64 {
     if (_bre_pos >= _bre_pat_len) { _bre_err = BRE_E_SYNTAX; return 0; }
     var c = load8(_bre_pat + _bre_pos);
+    if (c == 91 && _bre_named_at(46) == 1) { return _bre_named_byte(46); }
     _bre_pos = _bre_pos + 1;
     return c;
 }
@@ -427,6 +449,7 @@ fn _bre_class_member(ci): i64 {
     }
     _bre_pos = _bre_pos + 1;
     if (_posix_class_at(_bre_pat, _bre_pos, _bre_pat_len) == 1) { _bre_err = BRE_E_SYNTAX; return 0; }
+    if (_bre_named_at(61) == 1) { _bre_err = BRE_E_SYNTAX; return 0; }      # nor in an equivalence class
     var hi = _bre_class_byte();
     if (_bre_err != BRE_E_OK) { return 0; }
     if (hi < lo) { _bre_err = BRE_E_SYNTAX; return 0; }
@@ -441,8 +464,8 @@ fn _bre_class_member(ci): i64 {
 # is encoded by returning -(ci+1).
 #
 # Scope: ranges (`a-z`), literal characters, `^` for negation as first
-# char, and POSIX bracket character classes `[:alpha:]` etc. (added in
-# v0.7.0 via the shared posix_classes module).
+# char, POSIX bracket character classes `[:alpha:]` etc. (added in v0.7.0 via
+# the shared posix_classes module), and `[.a.]` and `[=a=]` (1.3.0).
 fn _bre_parse_class(): i64 {
     var ci = _bre_alloc_class();
     if (_bre_err != BRE_E_OK) { return ci; }
@@ -469,6 +492,13 @@ fn _bre_parse_class(): i64 {
             _posix_apply_filler(_bre_class_base, ci, category);
             _bre_pos = _posix_match_end_pos;
             # 1.3.0 — a class starts no range: `[[:digit:]-z]`.
+            if (_nfa_range_dash(_bre_pat, _bre_pat_len, _bre_pos) == 1) { _bre_err = BRE_E_SYNTAX; return 0 - 1; }
+            first = 0;
+        }
+        # 1.3.0 — an equivalence class. Like a class it starts no range: `[[=a=]-c]`.
+        elif (_bre_named_at(61) == 1) {
+            _bre_class_set(ci, _bre_named_byte(61));
+            if (_bre_err != BRE_E_OK) { return 0 - 1; }
             if (_nfa_range_dash(_bre_pat, _bre_pat_len, _bre_pos) == 1) { _bre_err = BRE_E_SYNTAX; return 0 - 1; }
             first = 0;
         }
