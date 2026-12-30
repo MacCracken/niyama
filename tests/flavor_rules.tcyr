@@ -186,8 +186,8 @@ fn main() {
     var eats = 0;
     eats = eats | (1 << RE2_OP_CHAR) | (1 << RE2_OP_ANY) | (1 << RE2_OP_CLASS) | (1 << RE2_OP_NCLASS);
     eats = eats | (1 << RE2_OP_CHAR_CI) | (1 << RE2_OP_ANY_NONL) | (1 << RE2_OP_UPROP) | (1 << RE2_OP_NUPROP);
-    eats = eats | (1 << RE2_OP_UCHAR) | (1 << RE2_OP_UCHAR_CI);
-    assert_eq(_RE2_EATS & ((1 << 20) - 1), eats, "re2: the opcodes that take a character");
+    eats = eats | (1 << RE2_OP_UCHAR) | (1 << RE2_OP_UCHAR_CI) | (1 << _RE2_OP_UCLASS) | (1 << _RE2_OP_NUCLASS);
+    assert_eq(_RE2_EATS, eats, "re2: the opcodes that take a character");
 
     # A character past ASCII in a bracket is one character. It was its bytes: `[é]` took `ã`, which has the first in
     # common.
@@ -470,6 +470,38 @@ fn main() {
     is(NM, "\\[é]\\+", "aéé", "1,5");
     is(VN, "\\[^é]\\+", "aéé", "0,1");
     is(M, big, "丁一", "3,6");
+
+    # A round that took nothing ends its loop, in vim's new engine, the one it uses by itself. (The old one goes on.)
+    # What a group holds after such a round is niyama's own: `\(a*\)*` has the last round that took something.
+    test_group("vim-loops-that-can-match-nothing");
+    is(M, "\\(\\|a\\)*", "aa", "0,0 0,0");
+    is(M, "\\(\\|a\\)\\+", "aa", "0,0 0,0");
+    is(M, "\\(\\|a\\)\\{2,}", "aa", "0,0 0,0");
+    is(M, "\\(\\<\\|a\\)*", "aa", "0,0 0,0");
+    is(M, "\\(\\(\\|a\\)*\\|b\\)*", "aab", "0,0 0,0 0,0");
+    is(M, "\\(a\\{-}\\)*", "aa", "0,0 0,0");
+    is(M, "\\(\\|a\\)\\{-}$", "aa", "0,2 1,2");
+    is(M, "x\\(\\|a\\)\\{-}b", "xaab", "0,4 2,3");
+    is(M, "\\(\\|a\\)\\{-1,}b", "aab", "0,3 1,2");
+    is(M, "\\(\\|c\\)*a", "caaa", "0,2 0,1");
+    is(M, "\\(a\\=\\)*b", "aab", "0,3 1,2");
+    is(M, "\\(\\|a\\)\\{0,3}", "aa", "0,0 0,0");
+    is(VM, "(|a)*", "aa", "0,0 0,0");
+    is(VN, "\\(\\|a\\)\\*", "aa", "0,0 0,0");
+    # A body that takes something is what it was, each kind of it.
+    is(M, "\\(.\\)*", "aab", "0,3 2,3");
+    is(M, "\\([^b]\\)*", "aab", "0,2 1,2");
+    is(M, "\\([é]\\)*", "ééa", "0,4 2,4");
+    is(M, "\\([^é]\\)*", "abé", "0,2 1,2");
+    is(M, "\\(é\\)*", "ééa", "0,4 2,4");
+    is(M, "\\(\\p{L}\\)*", "aab", "0,3 2,3");
+    is(M, "\\(\\P{L}\\)*", "12a", "0,2 1,2");
+    is(M, "\\(ab\\|c\\)*", "abcab", "0,5 3,5");
+    is(M, "\\(a\\)\\{2,}", "aaaa", "0,4 3,4");
+    is(M, "\\(a\\)\\{-2,}", "aaaa", "0,2 1,2");
+    eats = (1 << VIM_OP_CHAR) | (1 << VIM_OP_ANY) | (1 << VIM_OP_CLASS) | (1 << VIM_OP_NCLASS) | (1 << VIM_OP_UPROP);
+    eats = eats | (1 << VIM_OP_NUPROP) | (1 << VIM_OP_UCHAR) | (1 << _VIM_OP_UCLASS) | (1 << _VIM_OP_NUCLASS);
+    assert_eq(_VIM_EATS, eats, "vim: the opcodes that take a character");
 
     return assert_summary();
 }
