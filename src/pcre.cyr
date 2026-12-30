@@ -117,6 +117,9 @@ var PCRE_OP_NLOOKBEHIND = 29;
 # leak into the outer match. Numeric `(?N)` syntax NOT supported; (?R) and
 # (?P>name) only.
 var PCRE_OP_RECURSE     = 30;  # small field: target group_idx (0..9); word1: its body
+# 1.3.0 — the end of a group whose own text can be asked for while it is open: `(a|b\1)`. Its opening SAVE writes a loop
+# slot, and this sets start and end together (_pcre_link_open_refs; docs/architecture/006).
+var _PCRE_OP_CLOSE      = 31;  # small field: the save index of the end; word1: the slot with the start
 
 # === NFA layout ======================================================
 
@@ -1910,6 +1913,11 @@ fn niyama_pcre_compile(pat): i64 {
         return 0;
     }
     _pcre_link_calls(instrs, _pcre_instr_n);
+    _pcre_link_open_refs(instrs, _pcre_instr_n);
+    if (_pcre_err != PCRE_E_OK) {
+        _pcre_last_err = _pcre_err;
+        return 0;
+    }
     store64(nfa + PCRE_OFF_INSTR_COUNT, _pcre_instr_n);
     store64(nfa + PCRE_OFF_CLASS_COUNT, _pcre_class_n);
     store64(nfa + PCRE_OFF_CAPTURES,    _pcre_capture_n);
@@ -2028,6 +2036,57 @@ fn _pcre_link_calls(instrs, instr_count): i64 {
             }
         }
         called = called >> 1;
+        g = g + 1;
+    }
+    return 0;
+}
+
+# 1.3.0 (ADR 0016) — a group is set when it closes, so `\1` inside group 1 is the text of the round before, as in PCRE2:
+# `(?:(a|b\1)x)+` takes all of axbax. A SAVE writes the start when the group opens, and until 1.2.6 the backreference
+# read that with the end of the round before, a pair of no text. Only a group that is asked for while it is open needs
+# more: one with its own `\N` inside, and in a program with a recursion each that a `\N` names, for the call can come
+# from inside it. For such a group the opening SAVE writes a slot of its own, and a CLOSE stands where its end was.
+# Runs last, on the finished program.
+fn _pcre_link_open_refs(instrs, instr_count): i64 {
+    var open = 0;        # bit g: group g is open at pc i
+    var inside = 0;      # it has a backreference to itself
+    var named = 0;       # it is the target of one
+    var calls = 0;
+    var i = 0;
+    while (i < instr_count) {
+        var w0 = load64(instrs + i * 16);
+        var op = w0 & 0xFF;
+        var small = (w0 >> 8) & 0xFF;
+        if (op == PCRE_OP_SAVE) {
+            if ((small & 1) == 0) { open = open | (1 << (small >> 1)); }
+            else { open = open & (0x3FF ^ (1 << (small >> 1))); }
+        }
+        elif (op == PCRE_OP_BACKREF) {
+            named = named | (1 << small);
+            inside = inside | (open & (1 << small));
+        }
+        elif (op == PCRE_OP_RECURSE) { calls = 1; }
+        i = i + 1;
+    }
+    if (calls == 1) { inside = named; }
+    var g = 1;
+    while ((inside >> g) != 0) {
+        if (((inside >> g) & 1) == 1) {
+            # A group is two instructions at least, so the loops leave a slot for each.
+            if (_pcre_loop_n >= PCRE_MAX_INSTRS) { _pcre_err = PCRE_E_TOO_LARGE; return 0; }
+            var slot = PCRE_MAX_SAVES + _pcre_loop_n;
+            _pcre_loop_n = _pcre_loop_n + 1;
+            i = 0;
+            while (i < instr_count) {
+                var w = load64(instrs + i * 16);
+                if (w == (PCRE_OP_SAVE | (g << 9))) { store64(instrs + i * 16, PCRE_OP_SAVE | (slot << 8)); }
+                elif (w == (PCRE_OP_SAVE | (((g << 1) + 1) << 8))) {
+                    store64(instrs + i * 16, _PCRE_OP_CLOSE | (((g << 1) + 1) << 8));
+                    store64(instrs + i * 16 + 8, slot);
+                }
+                i = i + 1;
+            }
+        }
         g = g + 1;
     }
     return 0;
@@ -2458,7 +2517,7 @@ fn _pcre_match_run(instrs, instr_count, class_base, input, input_len, start_pos,
                     }
                 }
                 elif (op == PCRE_OP_SAVE) {
-                    var sv_idx = (w0 >> 8) & 0xFF;
+                    var sv_idx = (w0 >> 8) & 0x3FFF;    # a capture slot, or a slot of _pcre_link_open_refs
                     # Record the slot's old value so backtracking restores it —
                     # unless nothing is below to backtrack to: a failure with an
                     # empty stack ends the run, and _pcre_run_at resets saves[].
@@ -2485,17 +2544,9 @@ fn _pcre_match_run(instrs, instr_count, class_base, input, input_len, start_pos,
                     var glen = ge - gs;
                     if (gs < 0) { fail = 1; }
                     elif (ge < 0) { fail = 1; }
-                    elif (glen < 0) {
-                        # A group read from inside itself can have its end from an
-                        # earlier iteration than its start. That is no text to
-                        # compare: this path fails, as bre's does. 1.2.4 — 1.2.1's
-                        # charge below read the length as unsigned (`>>` is
-                        # logical), so one such path spent the whole budget and
-                        # the search answered -1; before that the position moved
-                        # backwards. PCRE2 keeps the previous iteration's capture
-                        # until the group closes (roadmap § 1.3.0).
-                        fail = 1;
-                    }
+                    # No text: the length would be read as unsigned below (1.2.4).
+                    # Start and end are of one round since 1.3.0, so none is left.
+                    elif (glen < 0) { fail = 1; }
                     elif (((w0 >> 16) & 1) == 1) {
                         pos = _pcre_backref_ci(input, input_len, pos, gs, ge);
                         if (_pcre_step_count > _pcre_step_limit) { return 0 - 1; }
@@ -2601,6 +2652,29 @@ fn _pcre_match_run(instrs, instr_count, class_base, input, input_len, start_pos,
                     # so `(a(?(1)b|c))` matched ab and not ac.
                     if (load64(saves + ((w0 >> 32) & 0xFFFFFFFF) * 16 + 8) >= 0) { pc = pc + 1; }
                     else { pc = load64(instrs + pc * 16 + 8); }
+                }
+                elif (op == _PCRE_OP_CLOSE) {
+                    # 1.3.0 — a group's end, and its start from the slot that its
+                    # opening wrote. Both are trailed, as in the SAVE arm.
+                    var cl_idx = (w0 >> 8) & 0xFF;
+                    if (top > 0) {
+                        if (top + 2 > room) {
+                            if (_pcre_bt_grow(top + 2, top) < 0) {
+                                _pcre_err = PCRE_E_DEPTH_EXCEEDED;
+                                return 0 - 1;
+                            }
+                            bt = _pcre_bt;
+                            room = _pcre_bt_cap;
+                            if (room > lim) { room = lim; }
+                        }
+                        store64(bt + top * 8, _PCRE_BT_UNDO | (cl_idx << 2) | ((load64(saves + cl_idx * 8) + 1) << 16));
+                        store64(bt + top * 8 + 8, _PCRE_BT_UNDO | ((cl_idx - 1) << 2)
+                          | ((load64(saves + cl_idx * 8 - 8) + 1) << 16));
+                        top = top + 2;
+                    }
+                    store64(saves + cl_idx * 8 - 8, load64(saves + load64(instrs + pc * 16 + 8) * 8));
+                    store64(saves + cl_idx * 8, pos);
+                    pc = pc + 1;
                 }
                 elif (op == PCRE_OP_CALLOUT) {
                     # v0.7.0 — observability hook. Records the callout number;
