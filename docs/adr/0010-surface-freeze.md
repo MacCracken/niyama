@@ -4,8 +4,8 @@
 **Date**: 2026-05-05
 
 > **Update 2026-12-30 (1.3.0)** — ADR 0016, a **minor**: answers change, and patterns that compiled are refused. It lists
-> them. Added: `BRE_E_BAD_ESCAPE = 7`, `RE2_E_BAD_ESCAPE = 10`, `PCRE_E_BAD_ESCAPE = 13`, `VIM_E_BAD_ESCAPE = 6`. No
-> entry point is new and no frozen number moves.
+> them. Added: `BRE_E_BAD_ESCAPE = 7`, `RE2_E_BAD_ESCAPE = 10`, `PCRE_E_BAD_ESCAPE = 13`, `VIM_E_BAD_ESCAPE = 6`, and five
+> private opcodes. No entry point is new and no frozen number moves.
 >
 > **Update 2026-12-29 (1.2.6)** — ADR 0015 adds one flag bit, `RE2_FLAG_GNU_ANCHORS = 2`, and lifts three refusals in
 > bre, in a **patch**: without the flag no pattern that compiled gets another answer. The limits table below names what
@@ -242,12 +242,15 @@ Internal but part of the dist artifact ABI (consumers of
 
 - bre: 0–11; 12–16 added 1.2.0 (WORDB, NWORDB, BOS, EOS, BACKREF —
   ADR 0013)
-- re2: 0–19 (v0.8.0 added UPROP=16, NUPROP=17, UCHAR=18, UCHAR_CI=19)
+- re2: 0–19 (v0.8.0 added UPROP=16, NUPROP=17, UCHAR=18, UCHAR_CI=19);
+  20 and 21 are taken since 1.3.0, a bracket with characters past ASCII
 - pcre: 0–30 (v0.8.0 added UPROP=24, NUPROP=25, UCHAR_CI=26,
-  LOOKBEHIND=28, NLOOKBEHIND=29, RECURSE=30; opcode 27 unused)
+  LOOKBEHIND=28, NLOOKBEHIND=29, RECURSE=30; opcode 27 unused); 31 is
+  taken since 1.3.0, the end of a group that can be asked for while open
 - vim: 0–16 (v0.8.0 added UPROP=12, NUPROP=13, UCHAR=14; v1.0.9 added
   WORDBEGIN=15, WORDEND=16 for `\<` / `\>`, after which BOUNDARY=10 and
-  NBOUNDARY=11 are no longer emitted. This list said 0–14 until 1.2.1.)
+  NBOUNDARY=11 are no longer emitted. This list said 0–14 until 1.2.1.);
+  17 and 18 are taken since 1.3.0, as re2's 20 and 21
 - fuzzy: no opcodes (DP-based)
 
 Reserved-and-unused opcode slots (e.g. pcre 27) keep their

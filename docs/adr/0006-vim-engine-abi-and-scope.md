@@ -3,6 +3,11 @@
 **Status**: Accepted
 **Date**: 2026-05-03
 
+> **Update 2026-12-30 (1.3.0)** — [ADR 0016](0016-each-flavors-own-escapes-ranges-and-counts.md) § 5 ends what this ADR has
+> on four points. In very magic `\+` `\?` `\=` `\<` `\>` are the characters, and bare `<` `>` the ends of a word. `^` and `$` are
+> anchors at the ends of a branch, not of the pattern alone. The end of a match is its `\ze` only on a path that met one.
+> `\<` and `\>` know words past ASCII, which GNU's do not.
+>
 > **Update 2026-05-05** — the M4 "potentially post-v1.0" deferral
 > on `\1`-`\9` backref is **resolved by ADR 0009**: vim stays
 > backref-rejecting for v1.0; post-fold revisit is explicitly open

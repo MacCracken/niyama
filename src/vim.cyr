@@ -20,7 +20,7 @@
 # vim features in M4 (per ADR 0006):
 #   - All four magicness modes (very-magic, magic, nomagic, very-nomagic)
 #   - vim metachars: . * \+ \? \= \{n,m\} \| \(\) [...]
-#   - \< \> word boundaries
+#   - \< \> word boundaries (in very magic < and >), of words past ASCII too
 #   - \zs \ze match-position markers
 #   - POSIX bracket classes [[:alpha:]] etc. inside char classes
 #   - \d \D \w \W \s \S predefined classes, outside a bracket

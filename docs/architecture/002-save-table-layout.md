@@ -58,5 +58,9 @@ either:
   same slots; named lookups go through a parallel name table that
   resolves to the same numeric slot.
 - v1.0 freeze — locks at 20.
+- 1.3.0 — in pcre a group that can be asked for while it is open keeps its new
+  start aside until it closes ([006](006-a-pcre-group-is-set-when-it-closes.md)).
+  In vim the end of the match is `save[1]` only when the match met a `\ze`,
+  and never before its start.
 - v1.2.6 — a bre pattern may have more than nine groups. From the tenth on a
   group emits no `SAVE` and has no slots (ADR 0015); the layout is the same.

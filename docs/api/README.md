@@ -54,7 +54,8 @@ captured; from the tenth `\(` on a group only groups: no `\N` names it, and
 `\n` `\r` `\t` `\a` `\f` `\v` are the characters, as in GNU sed, and `\0` is
 NUL; a backslash before any other letter is refused, `\d` too (since 1.3.0). In
 a bracket a backslash is a character: `[^\/]` leaves out a backslash and a
-slash.
+slash. `[[.a.]]` and `[[=a=]]` are an a (since 1.3.0); the name in one is a
+single byte, so `[[.space.]]` is `BRE_E_SYNTAX`.
 
 | Function | Returns | Notes |
 |----------|---------|-------|
@@ -132,8 +133,14 @@ other that is not in the table).
 A search is one O(N × M) pass (since 1.2.0; it restarted at every byte
 offset before) and starts a match only on a codepoint boundary.
 
+**Brackets** (since 1.3.0): a character past ASCII is one character, and a range
+goes by characters: `[é]` takes é alone, `[α-ω]` the 25 small letters. (It was
+their bytes.) `\d`, `\w` and `[:alpha:]` are ASCII. Under `(?i)` every form of
+such a letter is one.
+
 **Limits**: same as bre, plus `RE2_MAX_NAMES = 9`,
-`RE2_NAME_MAX_LEN = 31`. Groups nest at most 1,000 deep (since 1.2.1, as in
+`RE2_NAME_MAX_LEN = 31`, and 4,096 characters and ranges past ASCII in the
+brackets of a pattern. Groups nest at most 1,000 deep (since 1.2.1, as in
 Google RE2 and Go); deeper is `RE2_E_TOO_LARGE`. Repetition counts above
 1,000 are `RE2_E_TOO_LARGE` however many digits they have (they wrapped
 before 1.2.1), an open one, `{1001,}`, too (since 1.3.0).
@@ -188,6 +195,13 @@ ceiling of 1,000 for a count holds for an open one, `{1001,}`, too.
 however the group itself is quantified. `(?<NAME>…){0}` defines a body to call
 and matches nothing where it stands; a `{0}` atom that holds a capturing group
 counts toward `PCRE_MAX_INSTRS`.
+
+**Groups** (since 1.3.0): a group is set when it closes. `\1` inside group 1 is
+the text of the round before, so `(?:(a|b\1)x)+` takes all of `axbax`, and
+`(?(1)…)` inside it asks for the round before. A condition on a group that the
+pattern does not have is `PCRE_E_BAD_CONDITION`; the group may come later. A
+backreference under `(?i)` finds its text in either case. It costs a step more
+for each character past ASCII.
 
 ## niyama_fuzzy — Levenshtein edit-distance
 
@@ -267,6 +281,25 @@ which is a star.
 
 **Brackets** (since 1.3.0): a backslash is a character, but before `\` `]` `^` `-`
 and in `\n` `\r` `\t`. Before any other letter or digit it is refused, `[\w]` too.
+A character past ASCII is one character, as in re2.
+
+**Anchors** (since 1.3.0): `^` is one at the start of a branch (the pattern's
+start, after `\(` and `\|`) and after a `\n`, `$` at its end (the pattern's end,
+before `\)` and `\|`) and before a `\n`; elsewhere they are the characters. In very
+magic, and as `\^` and `\$` in very nomagic, they are anchors anywhere. Behind an
+anchor `^` a `*` is a star.
+
+**Very magic** (since 1.3.0): `<` and `>` are the ends of a word, and `\<` `\>`
+`\+` `\?` `\=` the characters. A `*` in front and a `}` that closes nothing are
+characters too.
+
+**Words** (since 1.3.0): `\<` and `\>` take a letter, a mark or a number past
+ASCII for a word character, and Han, Hiragana, Katakana and Hangul each for a
+word of its own ([ADR 0016 § 5](../adr/0016-each-flavors-own-escapes-ranges-and-counts.md#5-the-rules-of-each-flavor)).
+`\w` is ASCII, as in vim.
+
+**`\zs` and `\ze`** (since 1.3.0): a `\ze` on a branch that did not match does not
+count, and a `\ze` left of the `\zs` makes the match empty at the `\zs`.
 
 **Limits**: 4,096 instructions, 64 classes, 9 groups, counts to 1,000, as re2.
 
@@ -279,9 +312,11 @@ appear at the public surface as required dependencies.
 ### From `lib/unicode/` (cyrius stdlib ≥ 5.8.65)
 
 - `unicode_category(cp)` — used by re2/pcre/vim's `\p{NAME}` /
-  `\P{NAME}` matcher.
+  `\P{NAME}` matcher, and since 1.3.0 by vim's `\<` and `\>`.
 - `unicode_to_lower(cp)` — used by re2/pcre's `(?i)` Unicode
-  case-fold for multi-byte literals.
+  case-fold for multi-byte literals, and since 1.3.0 by pcre's
+  backreferences under `(?i)`; with `unicode_to_upper(cp)` by re2's
+  brackets.
 - `unicode_canonical_decomp(cp, buf, cap)` and `_uc_canonical_reorder`
   — used by fuzzy's `FUZZY_FLAG_UNICODE_NFD` (since 1.2.1; it called
   `str_normalize(s, NFD)` before, and its output is byte-identical).
@@ -327,6 +362,8 @@ Per ADR 0010 § Post-freeze evolution model:
 
 - **niyama v1.x patches** — bug fixes only. No surface changes. (1.2.6 is
   an exception, with an ADR: 0015.)
+- **niyama v1.x minors** — what a consumer needs beyond that, each with an
+  ADR; 1.3.0 changes answers (ADR 0016).
 - **Post-fold via cyrius stdlib** `lib/niyama.cyr` — additive
   extensions only. New error codes at next-available numeric slot,
   new opcodes at next index, new API as pure additions.

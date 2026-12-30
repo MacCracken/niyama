@@ -1,4 +1,4 @@
-# 0016 — an engine refuses what its flavor does not have, and what the flavor has and niyama does not
+# 0016 — an engine refuses what its flavor does not have, and what it takes means what the flavor means by it
 
 **Status**: Accepted
 **Date**: 2026-12-30 (niyama 1.3.0)
@@ -7,7 +7,8 @@
 
 The 1.2.1 review ([audit](../audit/2026-12-05-audit.md) § Deferred to 1.3.0) found answers that are wrong without a word.
 `^/admin\z` in re2 matched `/adminz`. `\x41` in pcre matched `x41`. `[z-a]` compiled and matched nothing. `a**` in vim looked
-for a star. After a search that found nothing, `group_start` still answered the span of the match before. Each repair changes
+for a star, and `x\|^b` for a `^`. `[é]` took `ã`. After a search that found nothing, `group_start` still answered the span
+of the match before. Each repair changes
 the answer to a pattern that compiles, or refuses one, and [ADR 0010](0010-surface-freeze.md) keeps that out of a patch. On
 2026-12-05 the user placed them in a minor, 1.3.0.
 
@@ -90,6 +91,52 @@ What needs a word:
 - **vim takes one quantifier behind an atom.** `a**`, `a\+*` and `a*\{2}` are `VIM_E_SYNTAX` (vim's E871), and so is one with
   nothing in front of it: `\+a`, `\(\{2}\)`, `=a` in very magic (E866). A bare `*` in front is a star in magic, as in vim.
 
+### 5. The rules of each flavor
+
+Each of these is the flavor's own rule, and the flavor's tool was asked: RE2 2026-12, PCRE2 10.50, GNU grep 3.12 with GNU sed
+4.10, and vim 9.2. `tests/flavor_rules.tcyr` holds the answers.
+
+**vim**
+
+- **What is special without a backslash in very magic is a character with one**: `\+` `\?` `\=` `\<` `\>`. A bare `<` and `>` are
+  the ends of a word there, and a bare `}` that closes nothing is itself.
+- **`^` and `$` are anchors at the ends of a branch**, not of the pattern alone: behind `\(` and `\|`, before `\)` and `\|`, and
+  beside a `\n`. In very magic, and as `\^` and `\$` in very nomagic, they are it anywhere.
+- **A `*` at the start of a branch is a star, and so is one behind an anchor `^`**, in magic and in very magic.
+- **A `\ze` counts on the path that met it.** On another path the match ends where it ends. A `\ze` left of the `\zs` makes the
+  match empty at the `\zs`.
+- **`\<` and `\>` know words past ASCII.** Of Latin-1 a word character is what vim's default `iskeyword` has: `µ` and U+00C0 to
+  U+00FF. Above, it is a letter, a mark or a number by its Unicode category, but none among the symbols from U+2000 on. Han,
+  Hiragana, Katakana, Hangul, Braille, and raised and lowered signs are words of their own, as in vim. vim goes by a table of
+  its own: it takes emoji too, and each sign that is not in the table, about 5,000. niyama does not.
+- **A character past ASCII in a bracket is one character**, and a range goes by characters (also re2). See below.
+- **A round of a loop that took nothing ends the loop**, as in vim's new engine, the one it uses by itself. Its old engine goes
+  on. What a group holds after such a round is still niyama's: the last round that took something, where vim has nothing.
+
+**re2**
+
+- **A `*` on a body that can match nothing is `(x+)?`**, as RE2 compiles it. `x{n,}` is n copies with a `+` on the last.
+- **A character past ASCII in a bracket is one character.** `(?i)` takes every form of a letter there, `ς` for `σ` and the Kelvin
+  sign for `k`, as RE2 does. An ASCII letter in a bracket takes ASCII letters only, as a literal of it does.
+- A pattern can have 4,096 such characters and ranges. More is `*_E_TOO_LARGE`, in vim too.
+
+**pcre**
+
+- **A group is set when it closes.** `\1` inside group 1 is the text of the round before, and `(?(1)…)` there asks for the round
+  before. [Architecture 006](../architecture/006-a-pcre-group-is-set-when-it-closes.md) is the design note.
+- **A condition on a group that the pattern does not have is `PCRE_E_BAD_CONDITION`.** The group may come later.
+- **A backreference under `(?i)` finds its text in either case**, a character past ASCII by its small letter, as a literal does.
+
+**bre**
+
+- **`[.a.]` and `[=a=]` in a bracket are the character a.** A collating symbol can end a range, an equivalence class cannot. No
+  symbol has a longer name in niyama's bytes, so `[[.ab.]]` and `[[.space.]]` are `BRE_E_SYNTAX`, as in GNU grep, and so is a
+  `[.` or `[=` that does not close.
+
+The roadmap did not name five of these. They are the same defect in the sibling engine or the same rule in another mode, and
+were taken with it: re2's bracket and pcre's missing group (both from the [1.2.4 review](../audit/2026-12-22-audit.md)), vim's
+loops, and in very magic the `*` in front and the bare `}`.
+
 ## The answers that change
 
 Refused now:
@@ -111,6 +158,9 @@ Refused now:
 | bre, pcre | `[[:digit:]-z]`; pcre `[\d-z]`; bre `[a-c-e]` | the `-` was itself |
 | re2, pcre, vim | `a{1001,}` | it compiled |
 | vim | `a**` `a*\{2}` `\+a` | the second, or the first, was a character |
+| re2, vim | `[ω-α]` `[é-e]` | their bytes |
+| pcre | `(?(3)a\|b)` without a third group | `b` |
+| bre | `[[.ab.]]` `[[.space.]]` `[[.a]` `[a[=]` | their characters |
 
 Answers something else:
 
@@ -122,8 +172,28 @@ Answers something else:
 | vim | `[\.]` | a dot | a backslash or a dot |
 | vim | `xa\{-,2}$` in `xaaaa` | (0,5) | no match |
 | all | `group_start` after a search that finds nothing | the span of the match before | -1 |
+| bre | `[[.a.]]` in `x[.a]` | (3,5) | (3,4) |
+| bre | `[[=a=]]` in `x=a` | no match | (2,3) |
+| re2 | `(\|a)*` in `aa` | (0,2) | (0,0) |
+| re2, vim | `^[é]$` in `ã` | (0,2) | no match |
+| re2, vim | `^[^é]$` in `ã` | no match | (0,2) |
+| pcre | `(a(?(1)b\|c))` in `ac`; in `ab` | no match; (0,2) | (0,2); no match |
+| pcre | `(?i)(a)\1` in `aA` | no match | (0,2) |
+| pcre | `(?:(a\|b\1)x)+` in `axbax` | (0,2) | (0,5) |
+| vim, very magic | `a\+` in `aa+` | (0,2) | (1,3) |
+| vim, very magic | `<foo>` in `a foo` | no match | (2,5) |
+| vim, very magic | `\<foo\>` in `foo <foo>` | (0,3) | (4,9) |
+| vim | `x\\|^b` in `ba` | no match | (0,1) |
+| vim | `\(a$\)` in `ba` | no match | (1,2) |
+| vim | `^*` in `*` | (0,0) | (0,1) |
+| vim, very nomagic | `a\$b` in `a$b` | (0,3) | no match |
+| vim | `a\\|b\zec` in `a` | (0,-1) | (0,1) |
+| vim | `a\zeb\zsc` in `abc` | (2,1) | (2,2) |
+| vim | `\<é` in `é` | no match | (0,2) |
+| vim | `caf\>` in `café` | (0,3) | no match |
+| vim | `\(\\|a\)*` in `aa` | (0,2) | (0,0) |
 
-Compiles now: vim's `a\{2,3}`, `a\{}`, `a\{,3}`, `a\{3,2}`.
+Compiles now: vim's `a\{2,3}`, `a\{}`, `a\{,3}`, `a\{3,2}`, and in very magic `*a`, `a}` and `\{2}`.
 
 A pattern that was refused before can have another code: what comes first in it decides, and `\x41[` stops at the `\x` now.
 
@@ -134,13 +204,17 @@ A pattern that was refused before can have another code: what comes first in it 
     deny list no longer fails open on `\z`.
   - An escape that compiles means what the flavor means by it. `tests/niyama.tcyr` holds the whole table, each printable
     character in each engine and mode.
+  - A pattern that works in vim, RE2, PCRE2 or grep gives the same match here, but for what is documented to differ.
 - **Negative**
   - A `grep` on niyama's bre has to take the backslash out itself if it wants GNU's reading of `\d`. The error code tells it.
   - `[\w]` in vim has to be written `\w`, or `[0-9A-Za-z_]`.
 - **Neutral**
   - The escapes that are refused can be added later. Nothing that compiles will change its meaning by it.
-  - A compile in vim takes 1.6 to 2.8 % more instructions. A call that finds nothing right behind one that did takes about
-    320 more, to clear the groups. The rest is within 1 %.
+  - A compile takes up to 7 % more instructions where it has a loop ([benchmarks](../benchmarks.md) § v1.3.0). A search costs what
+    it did, but for vim's `\<` and `\>`, about five instructions a byte. A call that finds nothing right behind one that did
+    takes about 320 more, to clear the groups.
+  - Five opcodes are new, at the next free numbers and private: re2 20 and 21, vim 17 and 18 (a bracket with characters past
+    ASCII), pcre 31 (the end of a group that can be asked for while it is open).
 
 ## Alternatives considered
 
@@ -149,3 +223,9 @@ A pattern that was refused before can have another code: what comes first in it 
 - **`*_E_SYNTAX` for a bad escape.** A caller that wants to drop the backslash, as GNU grep does, could not tell when.
 - **Read `[\w]` in vim as vim does.** The class would have become two characters without a word.
 - **Keep `[\d-z]` in pcre**, as Perl does with a warning. PCRE2 refuses it, and gives the same reason: it has no warning.
+- **Refuse `\<` in re2 without `RE2_FLAG_GNU_ANCHORS`**, as the roadmap had it. RE2 takes it.
+- **vim's own table of signs for `\<`.** Exact, and some 400 ranges of a table that vim itself has not kept up to date.
+- **A bitmap of characters for a bracket.** 140 KB each ([architecture 003](../architecture/003-class-bitmap-is-byte-only.md)). The
+  ranges take 8 bytes each and are looked for by halving.
+- **vim's loops exactly, groups too.** It takes a second mark for each place in a program. What is left without it is rare: 80 of
+  40,000 patterns full of such loops have another extent than in vim, 823 had.

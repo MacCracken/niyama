@@ -24,6 +24,13 @@ lookup cost is load-bearing for `re2_search_class`-style hot paths
 (it's already the highest per-iteration cost in the v0.8.0 bench
 floor).
 
+**A bracket with characters past ASCII** has both since 1.3.0, in re2 and
+vim: the bitmap for its ASCII part, and for the rest a sorted list of
+ranges behind the program, 8 bytes each, looked for by halving
+(`_nfa_rng_add`, `_nfa_rng_has`). It has an opcode of its own
+(`UCLASS` / `NUCLASS`), so a bracket without such a character is tested
+as it was. A pattern can have 4,096 ranges.
+
 Patterns that need codepoint-level matching (`\p{L}` etc.) bypass
 this bitmap entirely and use the `UPROP` / `NUPROP` opcodes
 introduced in v0.8.0, which call `unicode_category()` from the
@@ -32,16 +39,14 @@ infrastructure cost.
 
 ## Consequences
 
-- **`[α-ω]`** as a pattern cannot be expressed via the bitmap —
-  the codepoints don't fit. Engines parse it but only the lead
-  bytes (0xCE, 0xCF) get into the bitmap, which is *wrong* — the
-  pattern won't match what the user expects.
-  - **In re2/vim** (codepoint-stepped): the lead byte appears at
-    the start of α; CLASS opcode tests against bitmap; advances
-    by full UTF-8 length. Sometimes "works" by accident, often
-    doesn't.
-  - **In pcre** (byte-stepped): same behavior; pattern authors
-    must use `\p{...}` for codepoint ranges.
+- **`[α-ω]`** cannot be expressed via the bitmap; the codepoints
+  don't fit.
+  - **In re2/vim** (codepoint-stepped) it is a range of characters
+    since 1.3.0. Before, the bytes of α and ω were its members, and
+    the test was on the first byte of a character: `[é]` took `ã`.
+  - **In pcre and bre** (byte-stepped) it is still the bytes, as in
+    PCRE2 without its UTF option; pcre's `\p{...}` is the way to
+    codepoint ranges.
 - **POSIX bracket classes `[[:alpha:]]`** — these *are* ASCII-only
   by POSIX definition (matched by the implementation in
   `src/posix_classes.cyr`), so the byte bitmap is the correct
@@ -68,3 +73,4 @@ contract.
 - v0.9.0 — re2 wired into `posix_classes.cyr` (was missed in
   v0.7.0 carve, fixed in v0.9.0 P(-1) review).
 - v1.0 freeze — locks layout + limits.
+- 1.3.0 — ranges of characters beside the bitmap in re2 and vim.
