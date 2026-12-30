@@ -30,40 +30,41 @@ var BRE = 4;
 var RE2 = 5;
 var PCRE = 6;
 var LONG = 7;           # re2 with RE2_FLAG_LONGEST
+var PU = 8;             # pcre again, for rows that PCRE2 was asked with its UTF option
 
 # Compile `pat` for engine `e`.
 fn t_open(e, pat) {
     if (e == BRE)  { return niyama_bre_compile(pat); }
     if (e == RE2)  { return niyama_re2_compile(pat); }
-    if (e == PCRE) { return niyama_pcre_compile(pat); }
+    if (e == PCRE || e == PU) { return niyama_pcre_compile(pat); }
     if (e == LONG) { return niyama_re2_compile_opts(pat, RE2_FLAG_LONGEST); }
     return niyama_vim_compile_opts(pat, e);
 }
 # The code of its last compile.
 fn t_code(e) {
     if (e == BRE)  { return niyama_bre_last_error(); }
-    if (e == PCRE) { return niyama_pcre_last_error(); }
+    if (e == PCRE || e == PU) { return niyama_pcre_last_error(); }
     if (e >= RE2)  { return niyama_re2_last_error(); }
     return niyama_vim_last_error();
 }
 # Its search from the start of the subject.
 fn t_find(e, h, s) {
     if (e == BRE)  { return niyama_bre_search(h, s); }
-    if (e == PCRE) { return niyama_pcre_search(h, s); }
+    if (e == PCRE || e == PU) { return niyama_pcre_search(h, s); }
     if (e >= RE2)  { return niyama_re2_search(h, s); }
     return niyama_vim_search(h, s);
 }
 # Where group `n` starts.
 fn t_gs(e, h, n) {
     if (e == BRE)  { return niyama_bre_group_start(h, n); }
-    if (e == PCRE) { return niyama_pcre_group_start(h, n); }
+    if (e == PCRE || e == PU) { return niyama_pcre_group_start(h, n); }
     if (e >= RE2)  { return niyama_re2_group_start(h, n); }
     return niyama_vim_group_start(h, n);
 }
 # Where it ends.
 fn t_ge(e, h, n) {
     if (e == BRE)  { return niyama_bre_group_end(h, n); }
-    if (e == PCRE) { return niyama_pcre_group_end(h, n); }
+    if (e == PCRE || e == PU) { return niyama_pcre_group_end(h, n); }
     if (e >= RE2)  { return niyama_re2_group_end(h, n); }
     return niyama_vim_group_end(h, n);
 }
@@ -520,6 +521,40 @@ fn main() {
     is(PCRE, "(?<n>a(?(<n>)b|c))", "ac", "0,2 0,2");
     is(PCRE, "(x)?(a(?(1)b|c))", "xab", "0,3 0,1 1,3");
     is(PCRE, "abc", "abc", "0,3");
+
+    test_group("pcre-backreferences-under-i");
+    is(PCRE, "(?i)(a)\\1", "aA", "0,2 0,1");
+    is(PCRE, "(?i)(a)\\1", "Aa", "0,2 0,1");
+    is(PCRE, "(?i)(ab-c)\\1", "aB-CAb-c", "0,8 0,4");
+    is(PCRE, "(?i)(ab)\\1", "abAc", "-");
+    is(PCRE, "(?i)(ab)\\1", "abA", "-");
+    is(PCRE, "(?i)(\\[)\\1", "[{", "-");
+    is(PCRE, "(?i)(@)\\1", "@`", "-");
+    is(PCRE, "(a)(?i)\\1", "aA", "0,2 0,1");
+    is(PCRE, "(a)\\1(?i)", "aA", "-");
+    is(PCRE, "(?i)(a*)b\\1c", "aAbAac", "0,6 0,2");
+    is(PCRE, "(?i)()\\1a", "A", "0,1 0,0");
+    is(PCRE, "(?i)(a)?\\1b", "b", "-");
+    # Past ASCII PCRE2 was asked with its UTF option (PU): niyama reads such a letter under (?i) as a character.
+    is(PU, "(?i)(é)\\1", "éÉ", "0,4 0,2");
+    is(PU, "(?i)(É)\\1", "Éé", "0,4 0,2");
+    is(PU, "(?i)(é)\\1", "éè", "-");
+    is(PU, "(é)\\1", "éÉ", "-");
+    is(PU, "(?i)(aéb)\\1", "aéBAÉb", "0,8 0,4");
+    is(PU, "(?i)(k)\\1", "k\xe2\x84\xaa", "0,4 0,1");
+    is(PU, "(?i)(\xe2\x84\xaa)\\1", "\xe2\x84\xaak", "0,4 0,3");
+    is(PU, "(?i)(日)\\1", "日日", "0,6 0,3");
+    # Bytes that are no character are themselves.
+    is(PCRE, "(?i)(\xff)\\1", "\xff\xfe", "-");
+    is(PCRE, "(?i)(\xff)\\1", "\xff\xff", "0,2 0,1");
+    is(PCRE, "(?i)(.)(.)\\1", "éé", "0,3 0,1 1,2");
+    # The compare is charged: this one would read 20 million bytes for a budget of a million steps.
+    var ci_h = niyama_pcre_compile("(?i)(a*)\\1b");
+    var ci_s = alloc(20001);
+    memset(ci_s, 97, 20000);
+    store8(ci_s + 20000, 0);
+    assert_eq(niyama_pcre_search(ci_h, ci_s), 0 - 1, "(?i)(a*)\\1b over 20,000 a");
+    assert(niyama_pcre_last_step_count() > 1000000, "... runs into the step limit");
 
     return assert_summary();
 }

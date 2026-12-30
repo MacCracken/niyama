@@ -69,7 +69,7 @@ var PCRE_OP_EOL        = 9;
 var PCRE_OP_BOUNDARY   = 10;
 var PCRE_OP_NBOUNDARY  = 11;
 # pcre-only:
-var PCRE_OP_BACKREF    = 12;  # arg: group index 1..9
+var PCRE_OP_BACKREF    = 12;  # arg: group index 1..9; bit 16: under (?i) (1.3.0)
 var PCRE_OP_LOOKAHEAD  = 13;  # arg1: end_pc (positive lookahead)
 var PCRE_OP_NLOOKAHEAD = 14;  # arg1: end_pc (negative lookahead)
 var PCRE_OP_LOOKAHEAD_END = 15;  # marker: sub-match returns success
@@ -398,7 +398,7 @@ fn _pcre_emit_class(neg, ci): i64 {
 fn _pcre_emit_save(idx): i64 { return _pcre_emit_raw(PCRE_OP_SAVE | (idx << 8), 0); }
 fn _pcre_emit_jmp(target): i64 { return _pcre_emit_raw(PCRE_OP_JMP | (target << 32), 0); }
 fn _pcre_emit_split(a, b): i64 { return _pcre_emit_raw(PCRE_OP_SPLIT | (a << 32), b); }
-fn _pcre_emit_backref(n): i64 { return _pcre_emit_raw(PCRE_OP_BACKREF | (n << 8), 0); }
+fn _pcre_emit_backref(n): i64 { return _pcre_emit_raw(PCRE_OP_BACKREF | (n << 8) | (_pcre_flag_i << 16), 0); }
 fn _pcre_emit_uprop(neg, mask): i64 {
     var op = PCRE_OP_UPROP;
     if (neg == 1) { op = PCRE_OP_NUPROP; }
@@ -2046,6 +2046,53 @@ fn _pcre_is_boundary(input, input_len, pos): i64 {
     return 0;
 }
 
+# 1.3.0 (ADR 0016) — the text input[gs..ge) again at `pos`, whatever the case of its letters: where it ends, or -1. A
+# backreference under (?i) compared bytes. An ASCII letter is its other case, as CHAR_CI has it; a character past ASCII
+# is one with the same small letter, as UCHAR_CI has it, so `é` is `É` and `k` the Kelvin sign, and the two texts may
+# differ in length. A byte that is no part of a character is itself. The compare is charged as a plain
+# backreference's, a step for 32 bytes, and one more for each pair that has a character past ASCII, whose small
+# letters are looked up.
+fn _pcre_backref_ci(input, input_len, pos, gs, ge): i64 {
+    var from = gs;
+    var cost = 0;
+    var end = pos;
+    while (gs < ge) {
+        if (pos >= input_len) { end = 0 - 1; break; }
+        var a = load8(input + gs);
+        var b = load8(input + pos);
+        var sa = 1;
+        var sb = 1;
+        if (a >= 128 || b >= 128) {
+            var ca = a;
+            var cb = b;
+            if (a >= 128) {
+                sa = _uc_decode_utf8(input, gs, ge, _pcre_m_cp_slot);
+                ca = unicode_to_lower(load64(_pcre_m_cp_slot));
+            } elif (a >= 65 && a <= 90) { ca = a + 32; }
+            if (b >= 128) {
+                sb = _uc_decode_utf8(input, pos, input_len, _pcre_m_cp_slot);
+                cb = unicode_to_lower(load64(_pcre_m_cp_slot));
+            } elif (b >= 65 && b <= 90) { cb = b + 32; }
+            cost = cost + 1;
+            # U+FFFD is what a broken sequence reads as: there the bytes decide.
+            if (ca != cb || ca == 0xFFFD) {
+                if (a != b) { end = 0 - 1; break; }
+                sa = 1;
+                sb = 1;
+            }
+        } elif (a != b) {
+            if (a >= 65 && a <= 90) { a = a + 32; }
+            if (b >= 65 && b <= 90) { b = b + 32; }
+            if (a != b) { end = 0 - 1; break; }
+        }
+        gs = gs + sa;
+        pos = pos + sb;
+        end = pos;
+    }
+    _pcre_step_count = _pcre_step_count + cost + ((gs - from) >> 5);
+    return end;
+}
+
 fn _pcre_class_get_at(class_base, ci, c): i64 {
     if (c < 0)   { return 0; }
     if (c > 255) { return 0; }
@@ -2448,6 +2495,12 @@ fn _pcre_match_run(instrs, instr_count, class_base, input, input_len, start_pos,
                         # backwards. PCRE2 keeps the previous iteration's capture
                         # until the group closes (roadmap § 1.3.0).
                         fail = 1;
+                    }
+                    elif (((w0 >> 16) & 1) == 1) {
+                        pos = _pcre_backref_ci(input, input_len, pos, gs, ge);
+                        if (_pcre_step_count > _pcre_step_limit) { return 0 - 1; }
+                        if (pos < 0) { fail = 1; }
+                        else { pc = pc + 1; }
                     }
                     elif (pos + glen > input_len) { fail = 1; }
                     else {
