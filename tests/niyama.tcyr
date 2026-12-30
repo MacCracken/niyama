@@ -29,24 +29,28 @@ fn t_compile(e, pat) {
     if (e == 2) { return niyama_pcre_compile(pat); }
     return niyama_vim_compile(pat);
 }
+# The engine's _match: 1 or 0.
 fn t_matches(e, h, s) {
     if (e == 0) { return niyama_bre_match(h, s); }
     if (e == 1) { return niyama_re2_match(h, s); }
     if (e == 2) { return niyama_pcre_match(h, s); }
     return niyama_vim_match(h, s);
 }
+# The engine's _search_at.
 fn t_search_at(e, h, s, len, from) {
     if (e == 0) { return niyama_bre_search_at(h, s, len, from); }
     if (e == 1) { return niyama_re2_search_at(h, s, len, from); }
     if (e == 2) { return niyama_pcre_search_at(h, s, len, from); }
     return niyama_vim_search_at(h, s, len, from);
 }
+# Its _group_start.
 fn t_gs(e, h, n) {
     if (e == 0) { return niyama_bre_group_start(h, n); }
     if (e == 1) { return niyama_re2_group_start(h, n); }
     if (e == 2) { return niyama_pcre_group_start(h, n); }
     return niyama_vim_group_start(h, n);
 }
+# Its _group_end.
 fn t_ge(e, h, n) {
     if (e == 0) { return niyama_bre_group_end(h, n); }
     if (e == 1) { return niyama_re2_group_end(h, n); }
@@ -61,6 +65,7 @@ fn t_open(e, pat) {
     if (e == 5) { return niyama_vim_compile_opts(pat, VIM_MODE_NOMAGIC); }
     return niyama_vim_compile_opts(pat, VIM_MODE_VERY_NOMAGIC);
 }
+# The code of the last compile.
 fn t_code(e) {
     if (e == 0) { return niyama_bre_last_error(); }
     if (e == 1) { return niyama_re2_last_error(); }
@@ -121,6 +126,7 @@ fn t_refused(e, pre, post, code) {
     store8(out + n, 0);
     return out;
 }
+# A row for a list of characters; one that is not as wanted is printed.
 fn t_set(got, want, msg) {
     if (streq(got, want) == 0) { println(got); }
     return assert_eq(streq(got, want), 1, msg);
