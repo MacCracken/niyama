@@ -503,6 +503,24 @@ fn main() {
     eats = eats | (1 << VIM_OP_NUPROP) | (1 << VIM_OP_UCHAR) | (1 << _VIM_OP_UCLASS) | (1 << _VIM_OP_NUCLASS);
     assert_eq(_VIM_EATS, eats, "vim: the opcodes that take a character");
 
+    test_group("pcre-conditions");
+    is(PCRE, "(?(3)a|b)", "b", "E8");
+    is(PCRE, "(?(1)a|b)", "b", "E8");
+    is(PCRE, "(x)(?(2)a|b)", "xb", "E8");
+    is(PCRE, "(?(1)a)", "a", "E8");
+    is(PCRE, "(?(1)a|b)(c)", "bc", "0,2 1,2");
+    is(PCRE, "(x)?(?(1)a|b)", "xa", "0,2 0,1");
+    is(PCRE, "(x)?(?(1)a|b)", "b", "0,1");
+    is(PCRE, "(?|(a)(b)|(b))(?(2)c|d)", "bd", "0,2 0,1");
+    is(PCRE, "(a(?(1)b|c))", "ac", "0,2 0,2");
+    is(PCRE, "(a(?(1)b|c))", "ab", "-");
+    is(PCRE, "(?:(a(?(1)b|c)))+", "acab", "0,4 2,4");
+    is(PCRE, "(?:(a(?(1)b|c)))+", "acac", "0,2 0,2");
+    is(PCRE, "((?(1)a|b))+", "ba", "0,2 1,2");
+    is(PCRE, "(?<n>a(?(<n>)b|c))", "ac", "0,2 0,2");
+    is(PCRE, "(x)?(a(?(1)b|c))", "xab", "0,3 0,1 1,3");
+    is(PCRE, "abc", "abc", "0,3");
+
     return assert_summary();
 }
 
