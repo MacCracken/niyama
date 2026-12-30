@@ -28,11 +28,12 @@ Each of these compiled in 1.2.6. The four `*_E_BAD_ESCAPE` codes are new.
   - bre, re2, pcre: `\012` was NUL and 12.
   - vim: `\a`, `\f`, `\v` and `\0` were BEL, form feed, vertical tab and NUL. `\@=`, `\&`, `\%[]`, `\_s`, `\e`, `\c`, `~` and
     every other letter were the characters; in very magic a bare `@`, `&`, `%` and `~`.
+  - re2 and vim: a backslash before a character past ASCII, `\é`. It compiled and matched nothing.
   - vim, in a bracket: a letter or a digit, but for `\n`, `\r` and `\t`. `[\w]`, `[\d]` and `[\s]` were the classes; vim has none
     there.
 - **A range that is none** is `*_E_SYNTAX`. `[z-a]` was empty, in all four engines. In re2 and vim a range goes by characters
-  now, so `[ω-α]` is refused too; it was a set of bytes. In bre and pcre `[[:digit:]-z]` and `[A-[:digit:]]`, in pcre `[\d-z]`, in bre `[a-c-e]`. `[a-\d]` was
-  `[a-d]` in re2, pcre and vim, and is a bad escape.
+  now, so `[ω-α]` is refused too; it was a set of bytes. In bre and pcre `[[:digit:]-z]`, in bre `[A-[:digit:]]` and
+  `[a-c-e]`, in pcre `[\d-z]`. `[a-\d]` was `[a-d]` in re2, pcre and vim, and is a bad escape.
 - **An open count past 1,000**, `a{1001,}`, in re2, pcre and vim (`*_E_TOO_LARGE`).
 - **More than 4,096 characters and ranges past ASCII** in the brackets of one pattern, in re2 and vim (`*_E_TOO_LARGE`).
 - **vim: a second quantifier behind the first** (`a**`, `a*\{2}`), and one with nothing in front of it (`\+a`; `=a` in very magic),
@@ -53,6 +54,7 @@ Each of these compiled in 1.2.6. The four `*_E_BAD_ESCAPE` codes are new.
 | bre | `[[.a.]]` | `x[.a]` | (3,5) | (3,4) |
 | bre | `[[=a=]]` | `x=a` | none | (2,3) |
 | re2 | `(\|a)*` | `aa` | (0,2) | (0,0) |
+| re2 | `(a*)*b`, group 1 | `b` | -1 | (0,0) |
 | re2, vim | `^[é]$` | `ã` | (0,2) | none |
 | re2, vim | `^[^é]$` | `ã` | none | (0,2) |
 | re2, vim | `[α-ω]` | `Ω` | (0,2) | none |
@@ -61,7 +63,7 @@ Each of these compiled in 1.2.6. The four `*_E_BAD_ESCAPE` codes are new.
 | pcre | `(a(?(1)b\|c))` | `ab` | (0,2) | none |
 | pcre | `(?:(a\|b\1)x)+` | `axbax` | (0,2) | (0,5) |
 | vim | `[\.]` | | a dot | a backslash or a dot |
-| vim | `xa\{-,2}$` | `xaaaa` | (0,5) | none |
+| vim | `xa\{-,2\}$` | `xaaaa` | (0,5) | none |
 | vim | `x\\|^b` | `ba` | none | (0,1) |
 | vim | `\(a$\)` | `ba` | none | (1,2) |
 | vim | `a\n^b` | `a`, newline, `b` | none | (0,3) |
@@ -71,6 +73,7 @@ Each of these compiled in 1.2.6. The four `*_E_BAD_ESCAPE` codes are new.
 | vim | `\<é` | `é` | none | (0,2) |
 | vim | `caf\>` | `café` | (0,3) | none |
 | vim | `\(\\|a\)*` | `aa` | (0,2) | (0,0) |
+| vim | `\(a*\)*b`, group 1 | `b` | -1 | (0,0) |
 | vim, very magic | `a\+` | `aa+` | (0,2) | (1,3) |
 | vim, very magic | `<foo>` | `a foo` | none | (2,5) |
 | vim, very magic | `\<foo\>` | `foo <foo>` | (0,3) | (4,9) |
@@ -86,7 +89,7 @@ The rules behind the rows:
   Under `(?i)` every form of the letter is one in re2: `[σ]` takes `ς` and `Σ`. In bre and pcre they are bytes still, as in
   PCRE2 without its UTF option.
 - **re2: a star on a body that can match nothing** is `(x+)?`, as RE2 compiles it. **vim: a round that took nothing ends its loop**, as
-  in vim's new engine.
+  in vim's new engine. In both a group that such a round went through has the empty text, where it had none.
 - **pcre: a group is set when it closes.** `\1` inside group 1 is the text of the round before, and a condition inside it asks for
   that round. **A backreference under `(?i)`** finds its text in either case. For a backreference a `(?i)` ends with
   its group, as in PCRE2: `((?i)a)\1` over `aA` finds nothing, as before.
@@ -113,6 +116,7 @@ The rules behind the rows:
 
 - vim: `a\{2,3}` with a plain `}`, `a\{}`, `a\{,}`, `a\{,3}`, and `a\{3,2}`, which is `a\{2,3}`. In very magic `*a`, `(*a)`, `a}` and
   `\{2}`, each sign a character.
+- bre: a bracket that ends in a backslash: `[a\]` is an a or a backslash. The backslash took the `]`, so it did not close.
 - bre and re2: a few brackets that were cut at the wrong place, as `[è-ñ-[:alpha:]]` in re2 and `[a[...]\20]` in bre.
 
 ### Added

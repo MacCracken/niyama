@@ -172,11 +172,12 @@ Answers something else:
 | bre | `[\n]` | a newline | a backslash or an `n` |
 | bre | `[a\]]` | an `a` or a `]` | an `a` or a backslash, then a `]` |
 | vim | `[\.]` | a dot | a backslash or a dot |
-| vim | `xa\{-,2}$` in `xaaaa` | (0,5) | no match |
+| vim | `xa\{-,2\}$` in `xaaaa` | (0,5) | no match |
 | all | `group_start` after a search that finds nothing | the span of the match before | -1 |
 | bre | `[[.a.]]` in `x[.a]` | (3,5) | (3,4) |
 | bre | `[[=a=]]` in `x=a` | no match | (2,3) |
 | re2 | `(\|a)*` in `aa` | (0,2) | (0,0) |
+| re2 | `(a*)*b` in `b`, group 1 | -1 | (0,0) |
 | re2, vim | `^[é]$` in `ã` | (0,2) | no match |
 | re2, vim | `^[^é]$` in `ã` | no match | (0,2) |
 | pcre | `(a(?(1)b\|c))` in `ac`; in `ab` | no match; (0,2) | (0,2); no match |
@@ -194,8 +195,9 @@ Answers something else:
 | vim | `\<é` in `é` | no match | (0,2) |
 | vim | `caf\>` in `café` | (0,3) | no match |
 | vim | `\(\\|a\)*` in `aa` | (0,2) | (0,0) |
+| vim | `\(a*\)*b` in `b`, group 1 | -1 | (0,0) |
 
-Compiles now: vim's `a\{2,3}`, `a\{}`, `a\{,3}`, `a\{3,2}`, and in very magic `*a`, `a}` and `\{2}`.
+Compiles now: bre's `[a\]`, vim's `a\{2,3}`, `a\{}`, `a\{,3}`, `a\{3,2}`, and in very magic `*a`, `a}` and `\{2}`.
 
 A pattern that was refused before can have another code: what comes first in it decides, and `\x41[` stops at the `\x` now.
 

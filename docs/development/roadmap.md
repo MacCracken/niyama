@@ -91,6 +91,8 @@ made (vim 9.2, PCRE2 10.50, RE2 2026-12), and in none of its items:
   - Loops that can match nothing: 80 of 40,000 patterns full of them still have another extent than in vim's new engine, and a
     group holds the last round that took something, where vim has the empty one.
 - re2 and pcre:
+  - A `(?i)` inside a group ends with the group in RE2 and PCRE2. Here it holds to the end of the pattern (ADR 0007), but for
+    a backreference in pcre: `((?i)a)b` takes `aB`.
   - `(?i)[[:upper:]]` takes no small letter. RE2 and PCRE2 take both.
   - `(?i)k` does not take the Kelvin sign, nor `(?i)s` the long s, in a bracket neither. RE2 does, and PCRE2 with its UTF
     option. The sign itself in the pattern takes all three forms.
