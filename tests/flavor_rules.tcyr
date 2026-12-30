@@ -449,6 +449,12 @@ fn main() {
     is(VM, "<é>", "aé é", "4,6");
     is(VN, "\\<é\\>", "aé é", "4,6");
     is(M, "\\w\\+", "éab", "2,4");
+    # niyama's own: a byte that is no part of a character is no word character, and the a before it ends its word.
+    is_nl(M, "a\\>", "a\x80b", "0,1");
+    is_nl(M, "\\<b", "a\x80b", "2,3");
+    is_nl(M, "\\>", "\xa9\xa9", "-");
+    is_nl(M, "é\\>", "é\xa9b", "0,2");
+    is_nl(M, "\\<b", "é\xa9b", "3,4");
 
     test_group("vim-characters-past-ascii-in-a-bracket");
     is(M, "^[é]$", "ã", "-");
