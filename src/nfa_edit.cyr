@@ -33,11 +33,6 @@
 var NFA_OP_JMP   = 5;
 var NFA_OP_SPLIT = 6;
 
-# Scratch slot for functions that need an in/out integer (Cyrius has no
-# out-parameters and no tuple returns). Process-lifetime; callers write the
-# input value, call, then read the updated value back.
-var _nfa_slot = 0;
-
 # 1.2.1 — the Pike engines' (bre, re2, vim) CHAR and SAVE opcodes, read by the
 # required-literal analysis below. Same parallel-design invariant as JMP /
 # SPLIT; tests/niyama.tcyr asserts them too.
@@ -77,21 +72,17 @@ var _nfa_resets = 0;           # 1.2.2: the heap's reset count when the shared s
 # (cx, agnos) took it back.
 fn _nfa_init(): i64 {
     if (_nfa_resets != _ny_heap_resets()) {
-        _nfa_slot = 0;
         _nfa_lit_block = 0;
         _nfa_rng = 0;
         _nfa_resets = _ny_heap_resets();
     }
-    if (_nfa_slot == 0) { _nfa_slot = _ny_keep(8); }
     if (_nfa_lit_block == 0) { _nfa_lit_block = _ny_keep(_NFA_LIT_BLOCK); }
     return 0;
 }
 
 # 1.2.1 — 1 when _nfa_init's scratch exists. An engine's lazy init refuses
-# without it (its compile then reports TOO_LARGE): _nfa_slot was dereferenced
-# unchecked.
+# without it (its compile then reports TOO_LARGE).
 fn _nfa_ready(): i64 {
-    if (_nfa_slot == 0) { return 0; }
     if (_nfa_lit_block == 0) { return 0; }
     return 1;
 }
@@ -360,14 +351,14 @@ fn _nfa_tmpl_save(instr_base, tmpl, lo, hi): i64 {
 }
 
 # Relocate template instruction `i` for a copy being appended at (lo + delta).
-# Returns the adjusted word0; writes the adjusted word1 into _nfa_slot, which
-# the caller reads back. Targets inside [lo, lo+n] shift by `delta`; a target of
-# exactly lo+n lands just past the copy, which the same delta produces.
+# Returns the adjusted word0 and word1. Targets inside [lo, lo+n] shift by
+# `delta`; a target of exactly lo+n lands just past the copy, which the same
+# delta produces.
 #
 # The emit itself stays with the engine: only _<engine>_emit_raw knows that
 # engine's MAX_INSTRS ceiling and error code. This function owns the part that
 # is identical everywhere and easy to get wrong — the target arithmetic.
-fn _nfa_tmpl_reloc(tmpl, i, lo, n, delta): i64 {
+fn _nfa_tmpl_reloc(tmpl, i, lo, n, delta): (i64, i64) {
     var w0 = load64(tmpl + i * 16);
     var w1 = load64(tmpl + i * 16 + 8);
     var hi = lo + n;
@@ -384,8 +375,7 @@ fn _nfa_tmpl_reloc(tmpl, i, lo, n, delta): i64 {
             if (w1 >= lo && w1 <= hi) { w1 = w1 + delta; }
         }
     }
-    store64(_nfa_slot, w1);
-    return w0;
+    return (w0, w1);
 }
 
 # 1.3.0 — 1 when instructions [lo, hi) can be walked through to `hi` without taking a character: the body of a loop that
@@ -565,25 +555,17 @@ fn _nfa_esc_byte(pat, pat_len, pos, esc): i64 {
     return 0 - 1;
 }
 
-# Read one literal byte from `pat` at the position held in `pos_slot`, decoding
-# a backslash escape if present (`esc`: the _NFA_ESC_* of the flavor), and advance
-# the slot past what it consumed. Returns the byte, -1 if the pattern ends
-# mid-token, or -2 for an escape that the flavor does not have. The caller maps
-# them to its own SYNTAX and BAD_ESCAPE codes: each owns its own error global.
-fn _nfa_lit_byte(pat, pat_len, pos_slot, esc): i64 {
-    var pos = load64(pos_slot);
-    if (pos >= pat_len) { return 0 - 1; }
+# Read one literal byte from `pat` at `pos`, decoding a backslash escape if
+# present (`esc`: the _NFA_ESC_* of the flavor). Returns the byte and the place
+# behind it. The byte is -1 if the pattern ends mid-token, or -2 for an escape
+# that the flavor does not have. The caller maps them to its own SYNTAX and
+# BAD_ESCAPE codes: each owns its own error global.
+fn _nfa_lit_byte(pat, pat_len, pos, esc): (i64, i64) {
+    if (pos >= pat_len) { return (0 - 1, pos); }
     var c = load8(pat + pos);
-    pos = pos + 1;
-    if (c == 92) {
-        if (pos >= pat_len) {
-            store64(pos_slot, pos);
-            return 0 - 1;
-        }
-        c = _nfa_esc_byte(pat, pat_len, pos, esc);
-        if (c < 0) { return 0 - 2; }
-        pos = pos + 1;
-    }
-    store64(pos_slot, pos);
-    return c;
+    if (c != 92) { return (c, pos + 1); }
+    if (pos + 1 >= pat_len) { return (0 - 1, pos + 1); }
+    c = _nfa_esc_byte(pat, pat_len, pos + 1, esc);
+    if (c < 0) { return (0 - 2, pos); }
+    return (c, pos + 2);
 }

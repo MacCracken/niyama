@@ -29,10 +29,6 @@
 # is left to the consumer rather than nested here so consumer .tcyr
 # files retain the explicit dep declaration.
 
-# Caller reads this after a successful _uprops_parse_class call to
-# know where to advance the parser cursor (just past the closing `}`).
-var _uprops_match_end_pos = 0;
-
 # Aggregate masks — pre-computed for the seven Unicode top-level
 # categories. Defined as `var` rather than `const` to match the
 # existing engine style; treat as read-only.
@@ -118,12 +114,12 @@ fn _uprops_lookup_name(pat, name_start, name_len): i64 {
 }
 
 # Parse `{NAME}` starting at `pos` (caller has already consumed the
-# leading `\p` or `\P`). Returns a 30-bit GC bitmask on success, 0 on
-# any failure (missing `{`, unknown name, missing `}`). On success
-# sets `_uprops_match_end_pos` to the position immediately after `}`.
-fn _uprops_parse_class(pat, pos, pat_len): i64 {
-    if (pos >= pat_len)             { return 0; }
-    if (load8(pat + pos) != 123)    { return 0; }   # require '{'
+# leading `\p` or `\P`). Returns a 30-bit GC bitmask and the position
+# immediately after `}`, or 0 and 0 on any failure (missing `{`, unknown
+# name, missing `}`).
+fn _uprops_parse_class(pat, pos, pat_len): (i64, i64) {
+    if (pos >= pat_len)             { return (0, 0); }
+    if (load8(pat + pos) != 123)    { return (0, 0); }   # require '{'
     var name_start = pos + 1;
     var p = name_start;
     var close_pos = 0 - 1;
@@ -135,14 +131,13 @@ fn _uprops_parse_class(pat, pos, pat_len): i64 {
             p = p + 1;
         }
     }
-    if (close_pos < 0) { return 0; }
+    if (close_pos < 0) { return (0, 0); }
     var name_len = close_pos - name_start;
-    if (name_len < 1) { return 0; }
-    if (name_len > 2) { return 0; }
+    if (name_len < 1) { return (0, 0); }
+    if (name_len > 2) { return (0, 0); }
     var mask = _uprops_lookup_name(pat, name_start, name_len);
-    if (mask == 0) { return 0; }
-    _uprops_match_end_pos = close_pos + 1;
-    return mask;
+    if (mask == 0) { return (0, 0); }
+    return (mask, close_pos + 1);
 }
 
 # Test whether `cp` is a member of the property class encoded by

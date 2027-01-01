@@ -333,8 +333,7 @@ fn _bre_tmpl_append(lo, n): i64 {
     var delta = dst - lo;
     var i = 0;
     while (i < n) {
-        var w0 = _nfa_tmpl_reloc(_bre_tmpl, i, lo, n, delta);
-        var w1 = load64(_nfa_slot);
+        var w0, w1 = _nfa_tmpl_reloc(_bre_tmpl, i, lo, n, delta);
         _bre_emit_raw(w0, w1);
         if (_bre_err != BRE_E_OK) { return 0; }
         i = i + 1;
@@ -400,9 +399,8 @@ fn _bre_class_range(ci, lo, hi): i64 {
 # in sed. Numeric backslash (`\1`..`\9`) never reaches here: it is a backreference (1.2.0).
 fn _bre_lit_byte(): i64 {
     var esc = _NFA_ESC_AF + _NFA_ESC_V + _NFA_ESC_NUL + _NFA_ESC_HIGH;
-    store64(_nfa_slot, _bre_pos);
-    var c = _nfa_lit_byte(_bre_pat, _bre_pat_len, _nfa_slot, esc);
-    _bre_pos = load64(_nfa_slot);
+    var c, at = _nfa_lit_byte(_bre_pat, _bre_pat_len, _bre_pos, esc);
+    _bre_pos = at;
     if (c == 0 - 2) { _bre_err = BRE_E_BAD_ESCAPE; return 0; }
     if (c < 0) { _bre_err = BRE_E_SYNTAX; return 0; }
     return c;
@@ -488,10 +486,10 @@ fn _bre_parse_class(): i64 {
         }
         # POSIX bracket class: `[:name:]` — only valid inside a `[...]`.
         elif (pc == 91 && _bre_pos + 1 < _bre_pat_len && load8(_bre_pat + _bre_pos + 1) == 58) {
-            var category = _posix_match_class_name(_bre_pat, _bre_pos + 2, _bre_pat_len);
+            var category, behind = _posix_match_class_name(_bre_pat, _bre_pos + 2, _bre_pat_len);
             if (category == 0) { _bre_err = BRE_E_SYNTAX; return 0 - 1; }
             _posix_apply_filler(_bre_class_base, ci, category);
-            _bre_pos = _posix_match_end_pos;
+            _bre_pos = behind;
             # 1.3.0 — a class starts no range: `[[:digit:]-z]`.
             if (_nfa_range_dash(_bre_pat, _bre_pat_len, _bre_pos) == 1) { _bre_err = BRE_E_SYNTAX; return 0 - 1; }
             first = 0;

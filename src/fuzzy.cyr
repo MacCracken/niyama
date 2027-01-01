@@ -96,11 +96,6 @@ var _fuzzy_nfd_bytes = 0;
 # subject column), i.e. plen * slen times, to recompute a value that depends only
 # on the column. Folding the subject once up front makes it slen.
 var _fuzzy_fold_buf = 0;
-# 1.2.1 — the end-position out slot for _fuzzy_dp_substring. Every
-# niyama_fuzzy_search alloc()'d a fresh 8 bytes for it, unchecked, on a bump
-# heap that never reclaims: a search loop leaked 8 bytes and took the allocator
-# lock per call.
-var _fuzzy_end_slot = 0;
 
 fn _fuzzy_lazy_init(): i64 {
     var stale = 0;
@@ -113,7 +108,6 @@ fn _fuzzy_lazy_init(): i64 {
     _fuzzy_nfd_out = _ny_hold(_fuzzy_nfd_out, FUZZY_MAX_TEXT_LEN + 1, stale);
     _fuzzy_nfd_step = _ny_hold(_fuzzy_nfd_step, _FUZZY_NFD_DEPTH * 32, stale);
     _fuzzy_fold_buf = _ny_hold(_fuzzy_fold_buf, FUZZY_MAX_TEXT_LEN + 1, stale);
-    _fuzzy_end_slot = _ny_hold(_fuzzy_end_slot, 8, stale);
     # v1.0.9 — alloc() returns 0 on exhaustion (lib/alloc.cyr). Every pointer
     # above is dereferenced unconditionally by the compiler and matcher, so an
     # unchecked 0 turned heap exhaustion into a write to the NULL page. Bail
@@ -126,7 +120,6 @@ fn _fuzzy_lazy_init(): i64 {
     if (_fuzzy_nfd_out == 0) { _fuzzy_last_err = FUZZY_E_PATTERN_TOO_LONG; return 0; }
     if (_fuzzy_nfd_step == 0) { _fuzzy_last_err = FUZZY_E_PATTERN_TOO_LONG; return 0; }
     if (_fuzzy_fold_buf == 0) { _fuzzy_last_err = FUZZY_E_PATTERN_TOO_LONG; return 0; }
-    if (_fuzzy_end_slot == 0) { _fuzzy_last_err = FUZZY_E_PATTERN_TOO_LONG; return 0; }
     _fuzzy_init = 1;
     return 0;
 }
@@ -278,13 +271,11 @@ fn _fuzzy_dp_full(pat, plen, s, slen, casefold): i64 {
 }
 
 # Substring DP: minimum Levenshtein distance between pat and any
-# contiguous substring of s. Returns the (best_distance, end_position)
-# packed: best_distance is returned, and the end position is written
-# to *out_end_pos via store64. Caller passes a pointer to an i64.
+# contiguous substring of s, and the position where that substring ends.
 #
 # Base case: prev[j] = 0 (empty pattern matches anywhere — no penalty
 # for skipping leading text bytes).
-fn _fuzzy_dp_substring(pat, plen, s, slen, casefold, out_end_pos): i64 {
+fn _fuzzy_dp_substring(pat, plen, s, slen, casefold): (i64, i64) {
     if (slen > FUZZY_MAX_TEXT_LEN) { slen = FUZZY_MAX_TEXT_LEN; }
     _fuzzy_prefold(s, slen, casefold);
     var prev = _fuzzy_row_a;
@@ -326,8 +317,7 @@ fn _fuzzy_dp_substring(pat, plen, s, slen, casefold, out_end_pos): i64 {
         }
         jj = jj + 1;
     }
-    store64(out_end_pos, best_j);
-    return best;
+    return (best, best_j);
 }
 
 # v0.8.0 — exact start-position recovery for substring search.
@@ -619,13 +609,11 @@ fn niyama_fuzzy_search(h, s): i64 {
     _fuzzy_maybe_normalize(s, slen, flags);
     var nbuf = _fuzzy_norm_buf;
     var nlen = _fuzzy_norm_len;
-    var end_pos_buf = _fuzzy_end_slot;
     if (_fuzzy_text_ok() == 0) { return 0 - 1; }
     _fuzzy_last_err = FUZZY_E_OK;
-    var d = _fuzzy_dp_substring(h + FUZZY_OFF_PAT, plen, nbuf, nlen, casefold, end_pos_buf);
+    var d, end_pos = _fuzzy_dp_substring(h + FUZZY_OFF_PAT, plen, nbuf, nlen, casefold);
     _fuzzy_last_dist = d;
     if (d > max_edits) { return 0 - 1; }
-    var end_pos = load64(end_pos_buf);
     # v0.8.0 — exact start via reverse-DP (was: heuristic end_pos - plen).
     var start = _fuzzy_recover_start(h + FUZZY_OFF_PAT, plen, nbuf, end_pos, casefold);
     if (start < 0) { start = 0; }

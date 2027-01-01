@@ -120,21 +120,16 @@ fn _posix_fill_xdigit(class_base, ci): i64 {
 
 # --- Class name recognizer ------------------------------------------
 
-# Globals so callers can read end-position after a successful match
-# without an out-pointer convention. Set by _posix_match_class_name.
-var _posix_match_end_pos = 0;
-
 # Match a POSIX class header `[:name:]` starting at position `pos` in
 # `pat` (which is `pat_len` bytes long). `pos` MUST point at the first
 # byte AFTER the leading `[:` (i.e. caller has already consumed those
-# two bytes). On success returns one of:
+# two bytes). On success returns the position immediately after the
+# trailing `:]` as the second value, and as the first one of:
 #   1 = alpha   2 = digit   3 = space   4 = upper   5 = lower
 #   6 = alnum   7 = blank   8 = cntrl   9 = graph  10 = print
 #  11 = punct  12 = xdigit
-# and writes the position immediately after the trailing `:]` to
-# `_posix_match_end_pos`.
-# On no-match returns 0 and leaves `_posix_match_end_pos` unset.
-fn _posix_match_class_name(pat, pos, pat_len): i64 {
+# On no-match both are 0.
+fn _posix_match_class_name(pat, pos, pat_len): (i64, i64) {
     var name_start = pos;
     var p = pos;
     var scanning = 1;
@@ -148,9 +143,9 @@ fn _posix_match_class_name(pat, pos, pat_len): i64 {
         }
     }
     var name_len = p - name_start;
-    if (p + 1 >= pat_len)               { return 0; }
-    if (load8(pat + p) != 58)           { return 0; }
-    if (load8(pat + p + 1) != 93)       { return 0; }
+    if (p + 1 >= pat_len)               { return (0, 0); }
+    if (load8(pat + p) != 58)           { return (0, 0); }
+    if (load8(pat + p + 1) != 93)       { return (0, 0); }
 
     var category = 0;
     if (name_len == 5) {
@@ -180,9 +175,8 @@ fn _posix_match_class_name(pat, pos, pat_len): i64 {
         var d5 = load8(pat + name_start + 5);
         if (d0 == 120 && d1 == 100 && d2 == 105 && d3 == 103 && d4 == 105 && d5 == 116) { category = 12; }  # xdigit
     }
-    if (category == 0) { return 0; }
-    _posix_match_end_pos = p + 2;
-    return category;
+    if (category == 0) { return (0, 0); }
+    return (category, p + 2);
 }
 
 # 1.3.0 (ADR 0016) — 1 when a whole `[:name:]` stands at `pos`. In bre and pcre no range ends in one: in `[A-[:digit:]]`
@@ -191,7 +185,8 @@ fn _posix_class_at(pat, pos, pat_len): i64 {
     if (pos + 1 >= pat_len)        { return 0; }
     if (load8(pat + pos) != 91)     { return 0; }
     if (load8(pat + pos + 1) != 58) { return 0; }
-    if (_posix_match_class_name(pat, pos + 2, pat_len) == 0) { return 0; }
+    var category = _posix_match_class_name(pat, pos + 2, pat_len);
+    if (category == 0) { return 0; }
     return 1;
 }
 

@@ -252,10 +252,6 @@ var _pcre_rtop = 0;
 var _pcre_rtop_dirty = 1;
 var _pcre_step_limit = 1000000;
 var _pcre_step_count = 0;
-# Scratch globals for _pcre_find_group_pcs return values (Cyrius lacks
-# tuple returns).
-var _pcre_grp_open_pc  = 0 - 1;
-var _pcre_grp_close_pc = 0 - 1;
 var _pcre_last_step_count = 0;
 
 # v0.7.0 — inline-flag compile-time state. (?i)/(?m)/(?s).
@@ -803,9 +799,8 @@ fn _pcre_lookup_name(name_buf, name_len): i64 {
 # digit behind the backslash that PCRE2 reads as something niyama does not have (`\A` `\x41` `\R` `\h` `\v` `\Q`
 # `\g1`), or that it does not know, is PCRE_E_BAD_ESCAPE since 1.3.0 (ADR 0016).
 fn _pcre_lit_byte(): i64 {
-    store64(_nfa_slot, _pcre_pos);
-    var c = _nfa_lit_byte(_pcre_pat, _pcre_pat_len, _nfa_slot, _NFA_ESC_AF + _NFA_ESC_NUL + _NFA_ESC_HIGH);
-    _pcre_pos = load64(_nfa_slot);
+    var c, at = _nfa_lit_byte(_pcre_pat, _pcre_pat_len, _pcre_pos, _NFA_ESC_AF + _NFA_ESC_NUL + _NFA_ESC_HIGH);
+    _pcre_pos = at;
     if (c == 0 - 2) { _pcre_err = PCRE_E_BAD_ESCAPE; return 0; }
     if (c < 0) { _pcre_err = PCRE_E_SYNTAX; return 0; }
     return c;
@@ -920,10 +915,10 @@ fn _pcre_parse_class(): i64 {
         }
         elif (pc == 91 && _pcre_pos + 1 < _pcre_pat_len && load8(_pcre_pat + _pcre_pos + 1) == 58) {
             # v0.7.0 — POSIX bracket class via shared posix_classes module.
-            var category = _posix_match_class_name(_pcre_pat, _pcre_pos + 2, _pcre_pat_len);
+            var category, behind = _posix_match_class_name(_pcre_pat, _pcre_pos + 2, _pcre_pat_len);
             if (category == 0) { _pcre_err = PCRE_E_SYNTAX; return 0 - 1; }
             _posix_apply_filler(_pcre_class_base, ci, category);
-            _pcre_pos = _posix_match_end_pos;
+            _pcre_pos = behind;
             if (_nfa_range_dash(_pcre_pat, _pcre_pat_len, _pcre_pos) == 1) { _pcre_err = PCRE_E_SYNTAX; return 0 - 1; }
             first = 0;
         }
@@ -1380,12 +1375,12 @@ fn _pcre_parse_primary(): i64 {
             # v0.8.0 — \p{NAME} / \P{NAME} via stdlib lib/unicode.
             var neg_p = 0;
             if (e == 80) { neg_p = 1; }
-            var u_mask = _uprops_parse_class(_pcre_pat, _pcre_pos + 2, _pcre_pat_len);
+            var u_mask, behind = _uprops_parse_class(_pcre_pat, _pcre_pos + 2, _pcre_pat_len);
             if (u_mask == 0) {
                 _pcre_err = PCRE_E_BAD_PROPERTY;
                 return 0;
             }
-            _pcre_pos = _uprops_match_end_pos;
+            _pcre_pos = behind;
             _pcre_emit_uprop(neg_p, u_mask);
         }
         else {
@@ -1987,13 +1982,12 @@ fn niyama_pcre_last_callout(): i64 {
 # v1.0.9), and the branches of a `(?|...)` share numbers. 1.2.4 — the first
 # pair is taken, the first close after the first open: the LAST close ran every
 # copy as one call, so `^(?<x>a){2}(?P>x)$` missed "aaa" and matched "aaaa".
-# Returns 0 on success and stores results in _pcre_grp_open_pc /
-# _pcre_grp_close_pc, -1 on missing-group.
-fn _pcre_find_group_pcs(instrs, instr_count, group_idx): i64 {
+# Returns both pcs, -1 for one that is not there.
+fn _pcre_find_group_pcs(instrs, instr_count, group_idx): (i64, i64) {
     var open_save_idx = group_idx * 2;
     var close_save_idx = group_idx * 2 + 1;
-    _pcre_grp_open_pc  = 0 - 1;
-    _pcre_grp_close_pc = 0 - 1;
+    var open_pc = 0 - 1;
+    var close_pc = 0 - 1;
     var i = 0;
     while (i < instr_count) {
         var w0 = load64(instrs + i * 16);
@@ -2001,18 +1995,16 @@ fn _pcre_find_group_pcs(instrs, instr_count, group_idx): i64 {
         if (op == PCRE_OP_SAVE) {
             var save_idx = (w0 >> 8) & 0xFF;
             if (save_idx == open_save_idx) {
-                if (_pcre_grp_open_pc < 0) { _pcre_grp_open_pc = i; }
+                if (open_pc < 0) { open_pc = i; }
             }
             if (save_idx == close_save_idx) {
-                if (group_idx == 0) { _pcre_grp_close_pc = i; }
-                elif (_pcre_grp_close_pc < 0) { _pcre_grp_close_pc = i; }
+                if (group_idx == 0) { close_pc = i; }
+                elif (close_pc < 0) { close_pc = i; }
             }
         }
         i = i + 1;
     }
-    if (_pcre_grp_open_pc < 0)  { return 0 - 1; }
-    if (_pcre_grp_close_pc < 0) { return 0 - 1; }
-    return 0;
+    return (open_pc, close_pc);
 }
 
 # 1.2.4 — write into each RECURSE's word1 where its group's body runs: open pc |
@@ -2032,9 +2024,8 @@ fn _pcre_link_calls(instrs, instr_count): i64 {
     while (called != 0) {
         if ((called & 1) == 1) {
             var body = 0;
-            if (_pcre_find_group_pcs(instrs, instr_count, g) == 0) {
-                body = _pcre_grp_open_pc | (_pcre_grp_close_pc << 32);
-            }
+            var open_pc, close_pc = _pcre_find_group_pcs(instrs, instr_count, g);
+            if (open_pc >= 0 && close_pc >= 0) { body = open_pc | (close_pc << 32); }
             i = 0;
             while (i < instr_count) {
                 if ((load64(instrs + i * 16) & 0xFFFFFF) == (PCRE_OP_RECURSE | (g << 8))) {

@@ -335,8 +335,7 @@ fn _re2_tmpl_append(lo, n): i64 {
     var delta = dst - lo;
     var i = 0;
     while (i < n) {
-        var w0 = _nfa_tmpl_reloc(_re2_tmpl, i, lo, n, delta);
-        var w1 = load64(_nfa_slot);
+        var w0, w1 = _nfa_tmpl_reloc(_re2_tmpl, i, lo, n, delta);
         _re2_emit_raw(w0, w1);
         if (_re2_err != RE2_E_OK) { return 0; }
         i = i + 1;
@@ -544,9 +543,8 @@ fn _re2_try_inline_flags(): i64 {
 # escape that RE2's syntax does not have, or has and niyama does not (`\A` `\z` `\x41` `\Q` `\C`), is RE2_E_BAD_ESCAPE
 # since 1.3.0 (ADR 0016).
 fn _re2_lit_byte(): i64 {
-    store64(_nfa_slot, _re2_pos);
-    var c = _nfa_lit_byte(_re2_pat, _re2_pat_len, _nfa_slot, _NFA_ESC_AF + _NFA_ESC_V + _NFA_ESC_NUL);
-    _re2_pos = load64(_nfa_slot);
+    var c, at = _nfa_lit_byte(_re2_pat, _re2_pat_len, _re2_pos, _NFA_ESC_AF + _NFA_ESC_V + _NFA_ESC_NUL);
+    _re2_pos = at;
     if (c == 0 - 2) { _re2_err = RE2_E_BAD_ESCAPE; return 0; }
     if (c < 0) { _re2_err = RE2_E_SYNTAX; return 0; }
     return c;
@@ -631,13 +629,13 @@ fn _re2_parse_class(): i64 {
             # v0.9.0 — POSIX bracket class [:name:] inside char class.
             # Fixes ADR 0007 oversight: bre/pcre/vim got POSIX classes,
             # re2 was missed. Hook into shared posix_classes.cyr.
-            var category = _posix_match_class_name(_re2_pat, _re2_pos + 2, _re2_pat_len);
+            var category, behind = _posix_match_class_name(_re2_pat, _re2_pos + 2, _re2_pat_len);
             if (category == 0) {
                 _re2_err = RE2_E_SYNTAX;
                 return 0 - 1;
             }
             _posix_apply_filler(_re2_class_base, ci, category);
-            _re2_pos = _posix_match_end_pos;
+            _re2_pos = behind;
             first = 0;
         }
         elif (pc == 92 && _re2_pos + 1 < _re2_pat_len) {
@@ -911,12 +909,12 @@ fn _re2_parse_primary(): i64 {
             # \p{NAME} or \P{NAME} — Unicode property class (v0.8.0).
             var neg_p = 0;
             if (e == 80) { neg_p = 1; }
-            var mask = _uprops_parse_class(_re2_pat, _re2_pos + 2, _re2_pat_len);
+            var mask, behind = _uprops_parse_class(_re2_pat, _re2_pos + 2, _re2_pat_len);
             if (mask == 0) {
                 _re2_err = RE2_E_BAD_PROPERTY;
                 return 0;
             }
-            _re2_pos = _uprops_match_end_pos;
+            _re2_pos = behind;
             _re2_emit_uprop(neg_p, mask);
         }
         elif (_re2_gnu != 0 && (e == 60 || e == 62 || e == 96 || e == 39)) {
