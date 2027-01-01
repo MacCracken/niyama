@@ -198,7 +198,8 @@ fn _nfa_find_lits(instrs, n): i64 {
 # 1 when every literal in block `blk` occurs in s[from..len), else 0.
 #
 # The byte looked for is the literal's rarest by the table in _nfa_keep_lit, not its first: the first of ` the end` is
-# every fifth byte of a text. memchr goes from one to the next. A call costs what seven to ten steps of a byte loop do.
+# every fifth byte of a text. memchr goes from one to the next. A call costs what seven to ten steps of a byte loop do
+# (in an optimized build 16: the loop is what gets faster).
 # So the last 8 places are walked, and after a hop of under 16 bytes the search goes on a byte at a time for a stretch:
 # 24 bytes, twice as long after each short hop (up to 192), half as long after each far one (down to 12).
 #
