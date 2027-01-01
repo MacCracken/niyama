@@ -5,7 +5,17 @@
 
 ## Version
 
-**1.3.0** — a pattern means what its flavor means by it, or it is refused; pin cyrius 6.8.7, cut 2026-12-30. A minor: the
+**1.3.1** — cyrius 6.8.8 and its optimized build, cut 2027-01-01. A patch: no surface change and no changed answer.
+- **A program can have niyama optimized**, by its own switch, `cyrius build --release` (x86_64 Linux, Intel macOS, agnos).
+- **Bench**, in instructions, 1.3.0 on its pin → 1.3.1 → optimized: bre −10.5 % → −42 %, re2 −9 % → −37 %, pcre −7 % →
+  −35 %, fuzzy −8 % → −61 %, vim −8 % → −39 %. The whole library 549,280 → 545,168 → 483,728 bytes: 352 KB are data,
+  nearly all Unicode tables.
+- **Inside:** functions that gave a second value through a global return two; six private names are gone.
+- **Gates:** tests 2,131 and fuzz 1,729, unchanged; CI runs both in the optimized build too. No issue is open.
+
+See CHANGELOG § 1.3.1.
+
+Before it: **1.3.0** — a pattern means what its flavor means by it, or it is refused; pin cyrius 6.8.7, cut 2026-12-30. A minor: the
 answer-changing findings of the 1.2.1 review ([ADR 0016](../adr/0016-each-flavors-own-escapes-ranges-and-counts.md)).
 ⚠ The CHANGELOG lists what is refused now and what answers something else.
 - **All four regex engines:** no groups after a call that finds nothing; an escape that the engine does not have is
@@ -300,7 +310,7 @@ release-tag dust through the v0.8.0 → v0.9.0 → v1.0 sequence.
 
 ## Toolchain
 
-- **Cyrius pin**: `6.8.7` (in `cyrius.cyml [package].cyrius`).
+- **Cyrius pin**: `6.8.8` (in `cyrius.cyml [package].cyrius`).
   Floor remains `5.8.65` for stdlib `lib/unicode/` per ADR 0008
   (categories at .49, casefold at .50, normalize at .51, codec
   lift at .55, NFKC/NFKD at .60). Bump history: `5.8.42`
@@ -312,7 +322,9 @@ release-tag dust through the v0.8.0 → v0.9.0 → v1.0 sequence.
   → `6.7.18` at v1.2.0 → `6.7.19` at v1.2.2 → `6.7.23` at v1.2.3 (from which
   the bundle on its own needs 6.7.23: its requires block names that
   release's new `lib/unicode/` files) → `6.8.0` at v1.2.4 → `6.8.4` at v1.2.5
-  → `6.8.6` at v1.2.6 → `6.8.7` at v1.3.0.
+  → `6.8.6` at v1.2.6 → `6.8.7` at v1.3.0 → `6.8.8` at v1.3.1 (the first
+  with an optimized build, which CI's step for it needs; the bundle on its
+  own still compiles on 6.7.24).
   Each matched the installed wrapper at the time, and none required an
   engine source change. niyama adopts no 6.7.x syntax (no `const`,
   `bool`, `loop` or if-expression); only the pin moved.
@@ -325,7 +337,7 @@ release-tag dust through the v0.8.0 → v0.9.0 → v1.0 sequence.
   The "advisory" behaviour recorded at v1.0.8 was true only because its
   6.5.29 pin predated that fix.
 - **Re-vendor `lib/` by wiping it: `rm -rf lib && cyrius deps`.** On 6.6.6
-  that vendors 30 files: the declared leaves plus their transitive
+  that vendored 30 files (39 on 6.8.8): the declared leaves plus their transitive
   includes (`atomic`, `fnptr`, `result`, `args_*`). It is also exactly
   what CI vendors. The alternatives differ:
   - `cyrius lib sync` copies only the 25 files behind the declared leaves,
@@ -401,13 +413,13 @@ release-tag dust through the v0.8.0 → v0.9.0 → v1.0 sequence.
   (`_nfa_rng_add`, `_nfa_rng_has`). Takes `instr_base` explicitly
   rather than reading an engine global, which is what makes sharing
   possible. **Must come first** in `[lib] modules` and in every
-  test/fuzz/bench include list — Cyrius is single-pass. ~620 lines.
+  test/fuzz/bench include list — Cyrius is single-pass. 570 lines.
 - **`src/posix_classes.cyr`** — shared POSIX bracket-class fillers
   + name recognizer (v0.7.0). vim folded onto this module at v0.8.0.
 - **`src/unicode_props.cyr`** — shared `\p{NAME}` / `\P{NAME}`
   parser + GeneralCategory bitmask lookup (v0.8.0). Used by
   re2/pcre/vim. Backed by stdlib `lib/unicode/categories.cyr`.
-  ~140 lines.
+  150 lines.
 - **`src/bre.cyr`** — POSIX BRE engine (M1, +`\<\>` and POSIX
   classes from v0.7.0; GNU operators, backreferences and
   leftmost-longest from v1.2.0 — ADR 0013; any number of groups from
@@ -543,8 +555,8 @@ Per ADR 0010 (Surface freeze) + the v0.9.0 review remainders:
   `lib/unicode/{categories,casefold,normalize}.cyr` (and, through 1.2.0,
   `lib/str.cyr`).
   ADR 0010 locks its public symbol set.
-- **Fold copy.** cyrius 6.8.7 vendors niyama **1.2.6** as
-  `lib/niyama.cyr`. 1.3.0 reaches it on cyrius's next refold from the tag.
+- **Fold copy.** cyrius 6.8.8 vendors niyama **1.3.0** as
+  `lib/niyama.cyr`. 1.3.1 reaches it on cyrius's next refold from the tag.
   cyrius's folds-parity gate compiles the fold for agnos.
 
 ## Tests
@@ -604,9 +616,9 @@ Per ADR 0010 (Surface freeze) + the v0.9.0 review remainders:
 - **`fuzz/{bre,re2,pcre,fuzzy,vim}.fcyr`** — per-engine fuzz harnesses.
 
 Aggregate: `cyrius test` reports **12 files (11 `.tcyr` plus the
-`[build].test` entry), 2,131 assertions**, all passing on x86_64, and on
-aarch64 and riscv64 under qemu (v1.3.0; v1.2.5's 1,340 passed on aarch64,
-riscv64, macOS and Windows hardware too). The history is 661
+`[build].test` entry), 2,131 assertions**, all passing on x86_64, plain and
+optimized, and on aarch64 and riscv64 under qemu (v1.3.1; v1.2.5's 1,340
+passed on aarch64, riscv64, macOS and Windows hardware too). The history is 661
 at v1.0.8 → 741 at v1.0.9 (the P(-1) regression coverage) → 773 at
 v1.0.10 (the cross-engine invariant suite) → 776 at v1.0.13
 (`tests/niyama_raw_include.tcyr`) → 844 at v1.1.0 (the pcre backtrack
@@ -623,7 +635,8 @@ files, not assertions. When totalling, sum only the lines ending
 `cyrius fuzz` runs 6 files, all passing: the 5 per-engine harnesses
 (**1729 assertions**; 1689 from v0.9.0 to v1.0.13, +26 long-subject pcre
 cases at v1.1.0, +8 at v1.2.0, +4 at v1.2.1, +2 at v1.2.4) plus the zero-assertion
-`tests/niyama.fcyr` scaffold. CI gates on it since v1.1.0. Since v1.2.0 the
+`tests/niyama.fcyr` scaffold. CI gates on it since v1.1.0, and since v1.3.1 on
+the optimized build of both too. Since v1.2.0 the
 bre and re2 harnesses each run a 600-case differential (the single pass
 against a per-offset run; bre's Pike VM against its backtracker; re2's two
 modes), and since v1.2.1 vim does too (all four modes) and fuzzy checks its

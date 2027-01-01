@@ -7,7 +7,7 @@
 > consumers) in [`state.md`](state.md). **When an item ships, delete it
 > here**; its CHANGELOG entry is the record.
 >
-> Last swept: 2026-12-30, at v1.3.0.
+> Last swept: 2027-01-01, at v1.3.1.
 
 ## Where niyama is
 
@@ -30,8 +30,8 @@ each kind of change can land:
 - **Toolchain tracking.** Bump the `cyrius` pin with each cyrius release:
   wipe and re-vendor `lib/` (`rm -rf lib && cyrius deps`), commit the
   regenerated `cyrius.lock`, regenerate `dist/` with `cyrius distlib`, and
-  run test + fuzz + a same-boot bench A/B against the old pin (method:
-  [`../benchmarks.md`](../benchmarks.md)). Check that cyrius's vendored
+  run test + fuzz, plain and with `CYRIUS_RELEASE=1`, + a bench A/B against
+  the old pin (method: [`../benchmarks.md`](../benchmarks.md) § v1.3.1). Check that cyrius's vendored
   `lib/niyama.cyr` matches the latest tag.
 - **POSIX subexpression rules in bre** (and re2 under `RE2_FLAG_LONGEST`).
   Group extents among equal-length matches are the first in priority
@@ -43,14 +43,13 @@ each kind of change can land:
   nullable body: `\([ab]*\)\+\1\{1,2\}` over `abaab` matches 5 bytes
   (POSIX: 4; glibc: 0). The issue that asked for leftmost-longest named
   sub-match extents as its second step. ADR 0013 § Consequences.
-- **bre / re2 / vim constant factor against GNU grep.** 1.2.1's
-  required-literal prefilter took the 300,000-line fixture's `line.*005` to
-  60 ms (GNU grep 3.12: 40 ms) and `[0-9][0-9]5 of` to 90 ms (14 ms). What
-  remains is per-thread work on lines that do hold the literal: `fixture`
-  is 200 ms against 10 ms. 1.2.5 made the scan for the literals up to five
-  times cheaper (`line.*005` −24 % instructions), which leaves `fixture` as it
-  was. A lazily built DFA for capture-free patterns is the known next step (ADR 0014 § Alternatives); measure with
-  `docs/benchmarks.md` § v1.2.1's fixture table.
+- **bre / re2 / vim constant factor against GNU grep.** Over the
+  300,000-line fixture bre takes 10 ms for `line.*005` in 1.3.1, where GNU
+  grep 3.12 takes 25, and 20 ms for `[0-9][0-9]5 of`, where it takes 9. What
+  remains is per-thread work on lines that do hold the literal: `fixture` is
+  53 ms against 6. In an optimized build these are 7, 14 and 34 ms. A lazily
+  built DFA for capture-free patterns is the known next step (ADR 0014
+  § Alternatives); measure with `docs/benchmarks.md` § v1.3.1's fixture table.
 - **Let CI's lint step gate.** `cyrius lint` reports 0 warnings and
   `cyrius doc --check` 0 undocumented functions over `src/`, `tests/` and
   `fuzz/`, so `cyrius audit` exits 0 and can gate. CI's lint step is still

@@ -107,6 +107,13 @@ All five engines work the same way:
 - The four regex engines read captures with `_group_start` and
   `_group_end`; group 0 is the whole match.
 
+To have the engines optimized, build your program with `cyrius build
+--release`, or put `release = true` under `[build]` in its manifest: the
+switch is the program's own, and niyama gets it with the rest (cyrius
+6.8.8 and later; x86_64 Linux, Intel macOS and agnos). Every answer is
+the same, and niyama's benches take 35 to 61 % fewer instructions than
+with 1.3.0 on cyrius 6.8.7.
+
 Your cyrius toolchain ships a particular niyama release. To pin a
 different one, vendor [`dist/niyama.cyr`](dist/niyama.cyr) from that
 tag (for example as `vendor/niyama.cyr`) and include it in place of
@@ -167,6 +174,7 @@ cyrius deps                                          # vendor stdlib into lib/, 
 CYRIUS_DCE=1 cyrius build src/main.cyr build/niyama  # smoke binary (the engines are a library)
 cyrius test                                          # tests/*.tcyr
 cyrius fuzz                                          # fuzz/*.fcyr
+CYRIUS_RELEASE=1 cyrius test                         # the same in the optimized build; fuzz and bench read it too
 cyrius bench tests/re2.bcyr                          # benchmarks, one harness per engine
 cyrius distlib                                       # regenerate dist/niyama.cyr (never edit it by hand)
 ```

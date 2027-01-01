@@ -1110,3 +1110,180 @@ The subject is an English line of 498 bytes, or a Russian one of 484. Nothing is
   now each letter is looked up.
 - **A bracket with characters past ASCII** looks through its ranges. The two answers are not the same: 1.2.6 went by bytes.
 - What a pattern asks for that is none of this costs what it did.
+
+## v1.3.1 — cyrius 6.8.8 and its optimized build (1.3.0 against 1.3.1, plain and optimized)
+
+**Date**: 2027-01-01
+**Cyrius**: 6.8.7 for 1.3.0, 6.8.8 for 1.3.1
+**Host**: x86_64 Linux, one Zen 5 core
+
+### Method
+
+Three builds of each bench program: the tag 1.3.0 with its own pin, 1.3.1, and 1.3.1 with `CYRIUS_RELEASE=1`, which is what
+`cyrius build --release` makes. They ran in turns, pinned to one fast core.
+
+- **Instructions** of one call: `perf stat -e instructions:u` over 1,100 calls of the row less the same over 100. Three
+  such measurements agree within 0.3 % for every row. Each figure has the call from the loop in it.
+- **Times**: the median of 26 runs of `cyrius bench`'s own program, in two sessions. Other work ran on the machine. In
+  two more sessions, on a busier one, every time was about twice as long, and the three builds stood to each other about
+  as here.
+
+The source of 1.3.1 has no part in this: 1.3.0's own source on 6.8.8 takes the same instructions within 0.6 %. It is the
+compiler.
+
+### The bench programs as a whole, millions of instructions
+
+| Harness | 1.3.0, cyrius 6.8.7 | 1.3.1 | 1.3.1, optimized |
+|---|--:|--:|--:|
+| bre | 1,507.1 | 1,348.5 (−10.5 %) | 878.6 (−41.7 %) |
+| re2 | 3,149.6 | 2,855.1 (−9.4 %) | 1,981.0 (−37.1 %) |
+| pcre | 14,130.3 | 13,168.3 (−6.8 %) | 9,168.0 (−35.1 %) |
+| fuzzy | 7,850.5 | 7,239.4 (−7.8 %) | 3,027.5 (−61.4 %) |
+| vim | 1,302.6 | 1,195.0 (−8.3 %) | 797.2 (−38.8 %) |
+
+### bre, one call
+
+| Row | 1.3.0, cyrius 6.8.7 | 1.3.1 | 1.3.1, optimized | optimized, instructions |
+|---|--:|--:|--:|--:|
+| `bre_compile_literal` | 3,644 · 142 ns | 3,276 · 122 ns | 1,907 · 90 ns | −48 % |
+| `bre_compile_dot_star` | 6,122 · 236 ns | 5,550 · 208 ns | 3,222 · 152 ns | −47 % |
+| `bre_compile_quantifier` | 6,057 · 248 ns | 5,499 · 235 ns | 3,117 · 168 ns | −49 % |
+| `bre_compile_group` | 5,078 · 210 ns | 4,621 · 196 ns | 2,776 · 158 ns | −45 % |
+| `bre_search_literal_hit` | 9,641 · 334 ns | 8,829 · 326 ns | 5,696 · 200 ns | −41 % |
+| `bre_search_literal_miss` | 1,887 · 68 ns | 1,667 · 61 ns | 1,077 · 36 ns | −43 % |
+| `bre_search_dot_star` | 335,122 · 12.47 µs | 305,296 · 12.22 µs | 207,589 · 7.89 µs | −38 % |
+| `bre_search_class` | 8,026 · 281 ns | 7,220 · 270 ns | 4,714 · 180 ns | −41 % |
+| `bre_search_quantifier` | 5,721 · 202 ns | 5,079 · 194 ns | 3,317 · 130 ns | −42 % |
+| `bre_search_anchored` | 4,080 · 142 ns | 3,625 · 134 ns | 2,332 · 92 ns | −43 % |
+| `bre_search_group` | 59,920 · 1.89 µs | 52,668 · 1.81 µs | 33,097 · 1.30 µs | −45 % |
+| `bre_search_long_line_8k` | 33,442 · 874 ns | 33,419 · 952 ns | 23,307 · 724 ns | −30 % |
+| `bre_search_alternation` | 134,758 · 5.04 µs | 122,835 · 4.78 µs | 86,363 · 3.30 µs | −36 % |
+| `bre_search_gnu_word` | 13,135 · 512 ns | 12,411 · 481 ns | 8,103 · 322 ns | −38 % |
+| `bre_backref_doubled` | 121,749 · 3.54 µs | 101,094 · 3.04 µs | 67,936 · 2.44 µs | −44 % |
+| `bre_backref_repeated_word` | 37,323 · 1.38 µs | 32,602 · 1.25 µs | 21,841 · 982 ns | −41 % |
+
+### re2, one call
+
+| Row | 1.3.0, cyrius 6.8.7 | 1.3.1 | 1.3.1, optimized | optimized, instructions |
+|---|--:|--:|--:|--:|
+| `re2_compile_literal` | 9,227 · 303 ns | 7,688 · 295 ns | 3,717 · 224 ns | −60 % |
+| `re2_compile_alt` | 14,947 · 480 ns | 12,944 · 464 ns | 6,641 · 346 ns | −56 % |
+| `re2_compile_email` | 17,689 · 734 ns | 15,528 · 660 ns | 8,850 · 499 ns | −50 % |
+| `re2_search_literal` | 9,923 · 344 ns | 9,091 · 341 ns | 6,043 · 219 ns | −39 % |
+| `re2_search_alt` | 152,347 · 5.48 µs | 139,491 · 5.37 µs | 102,662 · 3.97 µs | −33 % |
+| `re2_search_class` | 120,410 · 4.71 µs | 111,135 · 4.65 µs | 79,287 · 3.25 µs | −34 % |
+| `re2_search_email` | 31,722 · 1.26 µs | 29,054 · 1.24 µs | 20,557 · 849 ns | −35 % |
+| `re2_dos_alt_explosion (200a)` | 1,213 · 36 ns | 1,187 · 35 ns | 846 · 27 ns | −30 % |
+| `re2_dos_nested_star (200a)` | 1,213 · 35 ns | 1,187 · 34 ns | 846 · 26 ns | −30 % |
+| `re2_dos_optional_chain (30a)` | 446,914 · 15.98 µs | 404,402 · 15.92 µs | 276,403 · 11.43 µs | −38 % |
+| `re2_search_long_line_8k` | 33,410 · 853 ns | 33,384 · 854 ns | 23,275 · 714 ns | −30 % |
+| `re2_search_alt_longest` | 213,674 · 7.43 µs | 192,263 · 7.20 µs | 134,335 · 5.48 µs | −37 % |
+
+### pcre, one call
+
+| Row | 1.3.0, cyrius 6.8.7 | 1.3.1 | 1.3.1, optimized | optimized, instructions |
+|---|--:|--:|--:|--:|
+| `pcre_compile_literal` | 9,179 · 318 ns | 7,639 · 361 ns | 3,754 · 248 ns | −59 % |
+| `pcre_compile_email` | 17,641 · 710 ns | 15,490 · 718 ns | 8,935 · 521 ns | −49 % |
+| `pcre_compile_backref` | 12,864 · 462 ns | 11,136 · 482 ns | 5,774 · 332 ns | −55 % |
+| `pcre_compile_lookahead` | 9,774 · 328 ns | 8,210 · 367 ns | 4,110 · 249 ns | −58 % |
+| `pcre_search_literal` | 86,745 · 2.61 µs | 70,063 · 2.15 µs | 43,862 · 1.83 µs | −49 % |
+| `pcre_search_alt` | 167,595 · 5.78 µs | 148,355 · 5.00 µs | 98,451 · 4.55 µs | −41 % |
+| `pcre_search_email` | 23,373 · 1.03 µs | 21,377 · 956 ns | 14,329 · 840 ns | −39 % |
+| `pcre_backref` | 3,365 · 133 ns | 3,151 · 126 ns | 2,119 · 122 ns | −37 % |
+| `pcre_lookahead` | 417,212 · 17.20 µs | 385,473 · 15.80 µs | 263,589 · 14.35 µs | −37 % |
+| `pcre_neg_lookahead` | 3,465 · 137 ns | 3,245 · 128 ns | 2,160 · 105 ns | −38 % |
+| `pcre_atomic` | 6,357 · 261 ns | 6,122 · 259 ns | 4,170 · 230 ns | −34 % |
+| `pcre_named_captures` | 6,378 · 264 ns | 6,128 · 254 ns | 4,227 · 228 ns | −34 % |
+| `pcre_dos_bounded (step_limit=50k)` | 6,485,167 · 299 µs | 6,299,461 · 278 µs | 4,610,140 · 269 µs | −29 % |
+
+### fuzzy, one call
+
+| Row | 1.3.0, cyrius 6.8.7 | 1.3.1 | 1.3.1, optimized | optimized, instructions |
+|---|--:|--:|--:|--:|
+| `fuzzy_compile_default` | 3,876 · 145 ns | 3,100 · 122 ns | 1,730 · 85 ns | −55 % |
+| `fuzzy_compile_opts` | 3,868 · 138 ns | 3,092 · 121 ns | 1,729 · 83 ns | −55 % |
+| `fuzzy_distance_short` ¹ | 2,731 · 85 ns | 2,552 · 110 ns | 1,102 · 58 ns | −60 % |
+| `fuzzy_distance_long` | 13,984 · 430 ns | 13,055 · 420 ns | 5,197 · 270 ns | −63 % |
+| `fuzzy_match` ¹ | 2,760 · 88 ns | 2,581 · 114 ns | 1,116 · 58 ns | −60 % |
+| `fuzzy_search_short` | 15,485 · 531 ns | 14,469 · 508 ns | 5,910 · 336 ns | −62 % |
+| `fuzzy_search_long_256B` | 154,163 · 5.48 µs | 144,405 · 5.20 µs | 57,811 · 3.37 µs | −63 % |
+| `fuzzy_search_prefix` | 8,874 · 308 ns | 8,305 · 270 ns | 3,377 · 172 ns | −62 % |
+| `fuzzy_case_insensitive` ¹ | 3,315 · 106 ns | 3,106 · 122 ns | 1,343 · 67 ns | −59 % |
+| `fuzzy_medium_pattern_distance` | 81,859 · 3.00 µs | 76,897 · 2.96 µs | 29,880 · 1.89 µs | −63 % |
+
+### vim, one call
+
+| Row | 1.3.0, cyrius 6.8.7 | 1.3.1 | 1.3.1, optimized | optimized, instructions |
+|---|--:|--:|--:|--:|
+| `vim_compile_magic` | 4,395 · 192 ns | 4,035 · 178 ns | 2,380 · 136 ns | −46 % |
+| `vim_compile_very_magic` | 4,302 · 188 ns | 3,935 · 174 ns | 2,318 · 136 ns | −46 % |
+| `vim_compile_nomagic` | 4,383 · 195 ns | 4,016 · 185 ns | 2,376 · 149 ns | −46 % |
+| `vim_compile_very_nomagic` | 4,376 · 194 ns | 4,016 · 193 ns | 2,375 · 156 ns | −46 % |
+| `vim_compile_zs_ze` | 6,601 · 308 ns | 6,156 · 303 ns | 3,704 · 270 ns | −44 % |
+| `vim_compile_posix` | 6,344 · 231 ns | 5,881 · 230 ns | 3,392 · 180 ns | −47 % |
+| `vim_search_magic` | 16,876 · 570 ns | 15,423 · 568 ns | 10,738 · 444 ns | −36 % |
+| `vim_search_very_magic` | 16,876 · 568 ns | 15,423 · 566 ns | 10,738 · 444 ns | −36 % |
+| `vim_search_nomagic` | 16,876 · 570 ns | 15,423 · 568 ns | 10,738 · 442 ns | −36 % |
+| `vim_search_very_nomagic` | 16,876 · 569 ns | 15,423 · 571 ns | 10,738 · 445 ns | −36 % |
+| `vim_search_zs_ze` | 5,786 · 200 ns | 5,290 · 190 ns | 3,383 · 148 ns | −42 % |
+| `vim_search_posix` | 6,292 · 220 ns | 5,747 · 214 ns | 3,809 · 163 ns | −39 % |
+| `vim_search_word_bound` | 7,022 · 255 ns | 6,510 · 249 ns | 4,584 · 183 ns | −35 % |
+| `vim_search_long_line_8k` | 33,408 · 848 ns | 33,385 · 949 ns | 23,276 · 712 ns | −30 % |
+| `vim_search_utf8` | 12,544 · 477 ns | 11,557 · 467 ns | 8,019 · 366 ns | −36 % |
+
+¹ These three take one of two times, and which one changes from one start of the same program to the next, in all three
+builds: `fuzzy_distance_short` about 500 or 750 cycles in the first two, about 290 or 490 in the optimized one. So their
+times say little; their instructions never move.
+
+### The fixture of § v1.2.1, one search a line
+
+Millions of instructions and CPU time for 300,000 lines, less the same program without the searches. The times are the
+median of seven runs, in the quietest of three sessions. GNU grep is 3.12 with `-c`, the whole program, as a yardstick.
+
+| Pattern | Engine | lines found | 1.3.0, cyrius 6.8.7 | 1.3.1 | 1.3.1, optimized | GNU grep |
+|---|---|--:|--:|--:|--:|--:|
+| `line.*005` | bre | 1,899 | 259 · 10.1 ms | 247 · 10.2 ms | 170 · 7.4 ms | 25 ms |
+| `line.*005` | re2 | 1,899 | 257 · 10.3 ms | 244 · 10.2 ms | 168 · 7.1 ms |  |
+| `line.*005` | pcre | 1,899 | 17,246 · 596 ms | 15,113 · 550 ms | 9,921 · 462 ms |  |
+| `line.*005` | vim | 1,899 | 255 · 9.9 ms | 244 · 10.1 ms | 166 · 7.3 ms |  |
+| `[0-9][0-9]5 of` | bre | 30,000 | 535 · 19.9 ms | 491 · 20.0 ms | 332 · 13.6 ms | 9.1 ms |
+| `[0-9][0-9]5 of` | re2 | 30,000 | 551 · 20.8 ms | 506 · 20.6 ms | 349 · 14.5 ms |  |
+| `[0-9][0-9]5 of` | pcre | 30,000 | 10,913 · 340 ms | 8,968 · 305 ms | 5,663 · 253 ms |  |
+| `[0-9][0-9]5 of` | vim | 30,000 | 547 · 20.1 ms | 509 · 20.1 ms | 342 · 14.6 ms |  |
+| `fixture` | bre | 300,000 | 1,539 · 52.2 ms | 1,375 · 53.0 ms | 871 · 33.7 ms | 5.9 ms |
+| `fixture` | re2 | 300,000 | 1,603 · 57.1 ms | 1,434 · 53.5 ms | 941 · 37.2 ms |  |
+| `fixture` | pcre | 300,000 | 4,407 · 136 ms | 3,594 · 121 ms | 2,254 · 103 ms |  |
+| `fixture` | vim | 300,000 | 1,620 · 55.1 ms | 1,475 · 54.3 ms | 944 · 38.8 ms |  |
+| `\<foo\>` | bre | 0 | 829 · 30.4 ms | 757 · 30.0 ms | 494 · 18.8 ms | 10 ms |
+| `\bfoo\b` | re2 | 0 | 837 · 33.0 ms | 763 · 30.0 ms | 508 · 19.0 ms |  |
+| `\bfoo\b` | pcre | 0 | 13,753 · 477 ms | 11,636 · 431 ms | 7,128 · 354 ms |  |
+| `\<foo\>` | vim | 0 | 239 · 8.3 ms | 232 · 9.6 ms | 152 · 6.0 ms |  |
+| `\(.\)\1ed` | bre | 300,000 | 10,689 · 386 ms | 8,896 · 275 ms | 5,960 · 217 ms | 495 ms |
+| `(.)\1ed` | pcre | 300,000 | 12,086 · 518 ms | 10,548 · 404 ms | 7,105 · 333 ms |  |
+
+pcre has no literal test, so it starts at every place of every line.
+
+### Size, bytes
+
+The whole library, nothing left out (`CYRIUS_DCE=0`), and a program that compiles and searches one pattern with one engine:
+
+| | 1.3.0, cyrius 6.8.7 | 1.3.1 | 1.3.1, optimized |
+|---|--:|--:|--:|
+| the whole library | 549,280 | 545,168 | 483,728 (−12 %) |
+| its code | 195,496 | 190,112 | 130,624 (−33 %) |
+| its data, Unicode tables nearly all of it | 352,248 | 352,232 | 352,232 |
+| a program with bre | 42,008 | 37,912 | 29,720 (−29 %) |
+| with re2 | 126,616 | 122,520 | 110,232 (−13 %) |
+| with pcre | 110,304 | 110,288 | 98,000 (−11 %) |
+| with fuzzy | 66,728 | 66,728 | 62,632 (−6 %) |
+| with vim | 81,848 | 81,848 | 69,560 (−15 %) |
+
+The optimized build shrinks code, and the tables are the larger part of this library: bre, which has none, gains the
+most. A file grows and shrinks by pages of 4,096 bytes.
+
+### What a call of `memchr` costs
+
+The literal search walks a byte at a time where that is cheaper than `memchr` (§ v1.2.5). Measured again: a call costs what 7 to 8
+steps of the loop do in a plain build of 6.8.8, and 16 in an optimized one, where the loop is what got faster. The numbers in the
+source (8, 12, 16, 24, 192) stay.
