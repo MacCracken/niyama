@@ -202,10 +202,8 @@ fn _nfa_find_lits(instrs, n): i64 {
 # So the last 8 places are walked, and after a hop of under 16 bytes the search goes on a byte at a time for a stretch:
 # 24 bytes, twice as long after each short hop (up to 192), half as long after each far one (down to 12).
 #
-# `q` is an address, so that a step adds nothing up, and it is declared first: x86_64 keeps a function's first locals in
-# registers.
+# `q`, where that byte is looked for, is an address, so that a step adds nothing up.
 fn _nfa_lits_ok(blk, s, from, len): i64 {
-    var q = 0;                                   # where the literal's rarest byte is looked for
     var e = blk + 8;
     var stop = e + load64(blk) * 24;
     while (e < stop) {
@@ -216,7 +214,7 @@ fn _nfa_lits_ok(blk, s, from, len): i64 {
         var d = load8(e + 2) - 1;                # the way to a second byte, tested before memeq is called
         var c0 = load8(e + 3);
         var c1 = load8(e + 4);
-        q = s + from + at;
+        var q = s + from + at;
         var end = q + room + 1;                  # one past the last place that byte can be
         var near = 24;
         var found = 0;
